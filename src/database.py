@@ -6,10 +6,10 @@ import uuid
 
 BASE_DIR = Path(__file__).resolve().parent
 DB_PATH = str(BASE_DIR / 'movies.db')
-SCHEMA_VERSION = '3'
-SOURCES = {'movies': 'The Movies Dataset', 'tmdb': 'TMDB 5000', 'demo': 'Demo', 'manual': 'Manual entries'}
+SCHEMA_VERSION = '4'
+SOURCES = {'movies': 'The Movies Dataset', 'tmdb': 'TMDB 5000', 'tmdb_api': 'TMDB Live API', 'demo': 'Demo', 'manual': 'Manual entries'}
 GEMS = dict(min_rating=7.4, min_votes=50, max_votes=4500, max_budget=35_000_000)
-CATALOG_TABLES = ['film_genres','cast_roles','film_values','catalog_genres','people','films','catalog_meta']
+CATALOG_TABLES = ['film_media','film_genres','cast_roles','film_values','catalog_genres','people','films','catalog_meta']
 
 @contextmanager
 def connection(db_path=DB_PATH):
@@ -55,7 +55,10 @@ def genres(c):
 def cast_preview(c,movie_id,source):
     """Prefer the selected source's credit order, with each performer shown once."""
     rows=c.execute("""SELECT p.id,p.name FROM cast_roles cr JOIN people p ON p.id=cr.actor_id
-        WHERE cr.movie_id=? ORDER BY (cr.source=?) DESC,cr.source,cr.credit_order,p.id""",(movie_id,source))
+        WHERE cr.movie_id=?
+        ORDER BY (cr.source=?) DESC,
+                 CASE cr.source WHEN 'tmdb_api' THEN 1 WHEN 'manual' THEN 2 WHEN 'movies' THEN 3 WHEN 'tmdb' THEN 4 ELSE 5 END,
+                 cr.source,cr.credit_order,p.id""",(movie_id,source))
     seen=set();out=[]
     for row in rows:
         if row['id'] not in seen:
@@ -89,6 +92,32 @@ METRICS = """WITH chosen AS (
  CASE WHEN m.budget>0 AND m.revenue>0 THEN 100.0*(m.revenue-m.budget)/m.budget END roi_percent
  FROM films f LEFT JOIN chosen m ON f.id=m.movie_id
 ) """
+
+# Combined mode selects one coherent source record per movie (never mixing fields across sources).
+COMBINED_METRICS = """WITH per_source AS (
+ SELECT movie_id,source,MIN(title) title,COUNT(*) variants,
+ CASE WHEN COUNT(*)=1 THEN MIN(budget) END budget,
+ CASE WHEN COUNT(*)=1 THEN MIN(revenue) END revenue,
+ CASE WHEN COUNT(*)=1 THEN MIN(vote_average) END vote_average,
+ CASE WHEN COUNT(*)=1 THEN MIN(vote_count) END vote_count,
+ CASE source WHEN 'tmdb_api' THEN 1 WHEN 'manual' THEN 2 WHEN 'movies' THEN 3 WHEN 'tmdb' THEN 4 ELSE 5 END priority
+ FROM film_values GROUP BY movie_id,source
+), ranked AS (
+ SELECT *, ROW_NUMBER() OVER (PARTITION BY movie_id ORDER BY (variants=1) DESC, priority, source) rn
+ FROM per_source
+), chosen AS (
+ SELECT movie_id,source,title,variants,budget,revenue,vote_average,vote_count
+ FROM ranked WHERE rn=1
+), metrics AS (
+ SELECT f.id,f.title display_title,m.title,m.budget,m.revenue,m.vote_average,m.vote_count,m.variants,
+ CASE WHEN m.budget>0 AND m.revenue>0 THEN m.revenue-m.budget END net_profit,
+ CASE WHEN m.budget>0 AND m.revenue>0 THEN 100.0*(m.revenue-m.budget)/m.budget END roi_percent
+ FROM films f LEFT JOIN chosen m ON f.id=m.movie_id
+) """
+
+
+def metrics_cte(source):
+    return COMBINED_METRICS if source == 'both' else METRICS
 
 def query_movies(c, page_type, f):
     p = dict(f)
@@ -127,12 +156,13 @@ def query_movies(c, page_type, f):
            'shortfall':'(-m.net_profit)','roi':'m.roi_percent','gem_score':'gem_score'}
     direction={'asc':'ASC','desc':'DESC'}[f['sort_order']]
     where=' AND '.join(conditions)
-    base=METRICS+' SELECT {select} FROM metrics m WHERE '+where
+    cte=metrics_cte(f['source'])
+    base=cte+' SELECT {select} FROM metrics m WHERE '+where
     counts=dict(c.execute(base.format(select='''COUNT(*) total,
         COALESCE(SUM(CASE WHEN m.net_profit<0 THEN -m.net_profit ELSE 0 END),0) total_shortfall,
         AVG(m.roi_percent) avg_roi,AVG(m.vote_average) average_rating,
         AVG(NULLIF(m.budget,0)) average_budget,SUM(NULLIF(m.revenue,0)) total_revenue'''),p).fetchone())
-    excluded=dict(c.execute(METRICS+'''SELECT SUM(variants IS NULL) missing_source,SUM(variants>1) ambiguous FROM metrics''',p).fetchone())
+    excluded=dict(c.execute(cte+'''SELECT SUM(variants IS NULL) missing_source,SUM(variants>1) ambiguous FROM metrics''',p).fetchone())
     size=50 if page_type=='index' else 25
     p.update(limit=size,offset=(f['page']-1)*size)
     gem='m.vote_average*(1.0+(1.0-CAST(m.vote_count AS REAL)/(:max_votes+1))*0.25)' if page_type=='gems' else 'NULL'
@@ -149,14 +179,17 @@ def query_movies(c, page_type, f):
 def stats(c, source):
     counts={name:c.execute('SELECT COUNT(*) FROM '+table).fetchone()[0]
             for name,table in [('movies','films'),('actors','people'),('roles','cast_roles'),('genres','catalog_genres')]}
-    counts['gems']=c.execute(METRICS+'''SELECT COUNT(*) FROM metrics WHERE variants=1 AND vote_average>=7.4 AND vote_count BETWEEN 50 AND 4500 AND budget>0 AND budget<=35000000''',{'source':source}).fetchone()[0]
-    counts['bombs']=c.execute(METRICS+'''SELECT COUNT(*) FROM metrics WHERE variants=1 AND budget>=10000000 AND revenue>0 AND revenue<budget''',{'source':source}).fetchone()[0]
+    cte=metrics_cte(source)
+    counts['gems']=c.execute(cte+'''SELECT COUNT(*) FROM metrics WHERE variants=1 AND vote_average>=7.4 AND vote_count BETWEEN 50 AND 4500 AND budget>0 AND budget<=35000000''',{'source':source}).fetchone()[0]
+    counts['bombs']=c.execute(cte+'''SELECT COUNT(*) FROM metrics WHERE variants=1 AND budget>=10000000 AND revenue>0 AND revenue<budget''',{'source':source}).fetchone()[0]
     return counts
 
 def movie_detail(c, movie_id):
     row=c.execute('SELECT * FROM films WHERE id=?',(movie_id,)).fetchone()
     if not row:return None
     d=dict(row)
+    media=c.execute('SELECT * FROM film_media WHERE movie_id=?',(movie_id,)).fetchone()
+    d['media']=dict(media) if media else {}
     d['values']=dictionaries(c.execute('SELECT * FROM film_values WHERE movie_id=? ORDER BY source,id',(movie_id,)))
     d['cast']=dictionaries(c.execute("""SELECT cr.*,p.name FROM cast_roles cr JOIN people p ON p.id=cr.actor_id
         WHERE movie_id=? ORDER BY cr.source,cr.credit_order,p.id""",(movie_id,)))

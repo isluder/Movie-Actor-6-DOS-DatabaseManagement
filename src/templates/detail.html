@@ -1,14 +1,87 @@
-{% extends 'base.html' %}{% import 'macros.html' as m with context %}{% block content %}
-<h1>{{ movie.title }}</h1><p>Movie ID {{ movie.id }}</p>
-{% if features.similar_movies %}<p><a class="btn btn-secondary" href="{{ url_for('similar_movies',movie_id=movie.id) }}">Find similar movies →</a></p>{% endif %}
-<h2>Movie values by source</h2>{{ m.source_values(movie['values'],sources,true) }}
-<h2>Genres</h2><p>{% for genre in movie.genres %}<span class="badge">{{ genre.name }} · {{ sources[genre.source] }}</span> {% endfor %}</p>
-<h2>Cast and roles</h2>
-{% if movie.cast %}
-<div class="table-responsive"><table><thead><tr><th>Actor</th><th>Role</th><th>Source</th></tr></thead><tbody>
-{% for cast in movie.cast %}<tr><td>{% if features.six_degrees %}<a href="{{ url_for('degrees',start=cast.actor_id) }}">{{ cast.name }}</a>{% else %}{{ cast.name }}{% endif %} <small>#{{ cast.actor_id }}</small></td><td>{{ cast.role }}</td><td>{{ sources[cast.source] }}</td></tr>{% endfor %}
-</tbody></table></div>
-{% else %}
-<p class="hint" role="status">No cast or role records are available for this movie in the imported datasets.</p>
-{% endif %}
+{% extends 'base.html' %}{% import 'macros.html' as m with context %}
+{% block title %}{{ movie.title }} | Film Reel-ational Data{% endblock %}
+{% block content %}
+{% set media = movie.media or {} %}
+<section class="panel movie-hero">
+  <div class="movie-poster-col">
+    {% if media.poster_path %}
+      <img class="movie-poster" src="https://image.tmdb.org/t/p/w500{{ media.poster_path }}" alt="{{ movie.title }} poster" loading="lazy" data-poster-img>
+      <div class="movie-poster-fallback" hidden>
+        <span aria-hidden="true">🎬</span>
+        <small>Poster unavailable</small>
+      </div>
+    {% else %}
+      <div class="movie-poster-fallback">
+        <span aria-hidden="true">🎬</span>
+        <small>No poster cached</small>
+      </div>
+    {% endif %}
+  </div>
+
+  <div class="movie-hero-body">
+    <div class="movie-hero-meta">
+      <span class="source-pill">{{ 'Manual ID' if movie.id < 0 else 'TMDB ID' }} #{{ movie.id }}</span>
+      {% if media.release_date %}<span class="source-pill">{{ media.release_date }}</span>{% endif %}
+      {% if media.runtime %}<span class="source-pill">{% if media.runtime >= 60 %}{{ media.runtime // 60 }}h {% endif %}{{ media.runtime % 60 }}m</span>{% endif %}
+      {% if media.media_source == 'tmdb_api' %}<span class="status-pill status-ready">TMDB API enriched</span>{% endif %}
+    </div>
+
+    <h1>{{ movie.title }}</h1>
+    {% if media.tagline %}<p class="movie-tagline">“{{ media.tagline }}”</p>{% endif %}
+
+    {% if media.overview %}
+      <p class="movie-overview">{{ media.overview }}</p>
+    {% else %}
+      <p class="hint">No plot summary is stored for this movie yet.</p>
+    {% endif %}
+
+    <div class="movie-hero-actions">
+      {% if features.similar_movies %}<a class="btn btn-primary" href="{{ url_for('similar_movies', movie_id=movie.id) }}">Find similar movies →</a>{% endif %}
+      {% if media.trailer_key %}<a class="btn btn-secondary" href="https://www.youtube.com/watch?v={{ media.trailer_key }}" target="_blank" rel="noopener">Watch trailer on YouTube ↗</a>{% endif %}
+      {% if media.imdb_id %}<a class="btn btn-secondary" href="https://www.imdb.com/title/{{ media.imdb_id }}/" target="_blank" rel="noopener">View on IMDb ↗</a>{% endif %}
+      {% if media.homepage %}<a class="btn btn-secondary" href="{{ media.homepage }}" target="_blank" rel="noopener">Official website ↗</a>{% endif %}
+    </div>
+
+    {% if media.trailer_key %}
+      <details class="trailer-details">
+        <summary>Play trailer on this page</summary>
+        <div class="trailer-frame">
+          <iframe src="https://www.youtube-nocookie.com/embed/{{ media.trailer_key }}" title="{{ movie.title }} trailer" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen loading="lazy"></iframe>
+        </div>
+      </details>
+    {% endif %}
+
+    <p class="tmdb-attribution">
+      <a class="tmdb-badge" href="https://www.themoviedb.org/" target="_blank" rel="noopener" aria-label="The Movie Database (TMDB)">
+        <svg viewBox="0 0 90 18" width="76" height="15" aria-hidden="true"><rect width="90" height="18" rx="4" fill="#0d253f"/><text x="10" y="13" fill="#01b4e4" font-family="system-ui, sans-serif" font-size="11" font-weight="800" letter-spacing="1.2">TMDB</text><rect x="55" y="5.5" width="26" height="7" rx="3.5" fill="#90cea1"/></svg>
+      </a>
+      <span>This product uses the <a href="https://www.themoviedb.org/" target="_blank" rel="noopener">TMDB API</a> but is not endorsed or certified by TMDB.</span>
+    </p>
+  </div>
+</section>
+
+<section class="panel results-panel">
+  <h2>Movie values by source</h2>
+  {{ m.source_values(movie['values'], sources, true) }}
+</section>
+
+<section class="panel results-panel">
+  <h2>Genres</h2>
+  {% if movie.genres %}
+    <div class="detail-genres">{% for genre in movie.genres %}<span class="badge">{{ genre.name }} · {{ sources.get(genre.source, genre.source) }}</span>{% endfor %}</div>
+  {% else %}
+    <p class="hint">No genres recorded for this movie.</p>
+  {% endif %}
+</section>
+
+<section class="panel results-panel">
+  <h2>Cast and roles</h2>
+  {% if movie.cast %}
+  <div class="table-responsive"><table><thead><tr><th>Actor</th><th>Role</th><th>Source</th></tr></thead><tbody>
+  {% for cast in movie.cast %}<tr><td>{% if features.six_degrees %}<a href="{{ url_for('degrees', start=cast.actor_id) }}">{{ cast.name }}</a>{% else %}{{ cast.name }}{% endif %} <small>#{{ cast.actor_id }}</small></td><td>{{ cast.role }}</td><td>{{ sources.get(cast.source, cast.source) }}</td></tr>{% endfor %}
+  </tbody></table></div>
+  {% else %}
+  <p class="hint" role="status">No cast or role records are available for this movie in the imported datasets.</p>
+  {% endif %}
+</section>
 {% endblock %}

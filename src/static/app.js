@@ -203,3 +203,58 @@ for (const form of document.querySelectorAll('[data-busy-form]')) {
     if (status) status.textContent = 'Working — please wait until this completes…';
   });
 }
+
+for (const img of document.querySelectorAll('[data-poster-img]')) {
+  img.addEventListener('error', () => {
+    img.hidden = true;
+    const fallback = img.nextElementSibling;
+    if (fallback) fallback.hidden = false;
+  });
+}
+
+const discoverBox = document.getElementById('tmdb-discover-box');
+if (discoverBox) {
+  const progress = document.getElementById('tmdb-discover-progress');
+  const message = document.getElementById('tmdb-discover-message');
+  const percent = document.getElementById('tmdb-discover-percent');
+  const counts = document.getElementById('tmdb-discover-counts');
+  const pill = document.getElementById('tmdb-discover-pill');
+  const startBtn = document.getElementById('tmdb-discover-start');
+  const cancelForm = document.getElementById('tmdb-discover-cancel-form');
+
+  const renderStatus = data => {
+    if (!data || data.state === 'idle') return;
+    discoverBox.hidden = false;
+    discoverBox.dataset.syncState = data.state;
+    const pct = Number(data.percent || 0);
+    if (progress) progress.value = pct;
+    if (percent) percent.textContent = `${pct.toFixed(1)}%`;
+    if (message) message.textContent = data.message || '';
+    if (counts) {
+      const skipped = data.skipped_cached ? `, ${data.skipped_cached.toLocaleString()} cached` : '';
+      const failed = data.failed ? `, ${data.failed.toLocaleString()} failed` : '';
+      counts.textContent = `Discovered ${(data.discovered || 0).toLocaleString()} · Imported ${(data.completed || 0).toLocaleString()} / ${(data.total || 0).toLocaleString()} (${(data.new_movies || 0).toLocaleString()} new, ${(data.updated_movies || 0).toLocaleString()} updated${skipped}${failed}) · ${data.elapsed_seconds || 0}s`;
+    }
+    if (pill) {
+      pill.textContent = data.state.charAt(0).toUpperCase() + data.state.slice(1);
+      pill.className = 'status-pill ' + (data.state === 'running' ? 'status-warn' : data.state === 'completed' ? 'status-ready' : 'status-missing');
+    }
+    const running = data.state === 'running';
+    if (startBtn) startBtn.disabled = running;
+    if (cancelForm) cancelForm.hidden = !running;
+  };
+
+  if (discoverBox.dataset.syncState === 'running') {
+    const timer = setInterval(async () => {
+      try {
+        const response = await fetch('/api/settings/tmdb-sync-status');
+        if (!response.ok) return;
+        const data = await response.json();
+        renderStatus(data);
+        if (data.state !== 'running') clearInterval(timer);
+      } catch {
+        // Keep polling on transient network hiccups while Flask is busy.
+      }
+    }, 1200);
+  }
+}

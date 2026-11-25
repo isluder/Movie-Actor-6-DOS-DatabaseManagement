@@ -28,6 +28,7 @@ PAGE_FEATURES = {'index': 'movie_search', 'gems': 'hidden_gems', 'bombs': 'box_o
 ENDPOINT_FEATURES = {
     **PAGE_FEATURES,
     'home':'home', 'movie_detail':'movie_details', 'setup':'setup', 'settings':'settings',
+    'tmdb_sync_status': 'settings',
     'similar_movie_suggestions': 'similar_movies',
     'knowledge_graph': 'knowledge_graph',
     'knowledge_graph_search':'knowledge_graph', 'knowledge_graph_view':'knowledge_graph',

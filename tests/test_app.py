@@ -15,9 +15,13 @@ from src.ingest_data import run_ingestion, stage_catalog, activate
 def fixtures(root):
     for source,folder,movie_name,credits_name in [('tmdb','TMDB 5000 Movie Dataset','tmdb_5000_movies.csv','tmdb_5000_credits.csv'),('movies','The Movies Dataset','movies_metadata.csv','credits.csv')]:
         path=Path(root)/folder;path.mkdir()
-        values=[dict(id=1,title="Apostrophe's Movie",budget=10000000,revenue=5000000,vote_average=7.5 if source=='movies' else 8,vote_count=100,genres=json.dumps([dict(id=18,name='Drama')])),
-                dict(id=2,title='Second',budget=1000000,revenue=2000000,vote_average=8,vote_count=200,genres='[]'),
-                dict(id=3,title='No known budget',budget=0,revenue=0,vote_average=9,vote_count=100,genres='[]')]
+        values=[dict(id=1,title="Apostrophe's Movie",budget=10000000,revenue=5000000,vote_average=7.5 if source=='movies' else 8,vote_count=100,genres=json.dumps([dict(id=18,name='Drama')]),
+                     overview='A test plot summary.' if source=='movies' else '',imdb_id='tt0114709' if source=='movies' else '',
+                     poster_path='/poster1.jpg' if source=='movies' else '',release_date='1995-11-22',runtime=81,tagline='To infinity',homepage='https://example.com'),
+                dict(id=2,title='Second',budget=1000000,revenue=2000000,vote_average=8,vote_count=200,genres='[]',
+                     overview='',imdb_id='',poster_path='',release_date='',runtime='',tagline='',homepage=''),
+                dict(id=3,title='No known budget',budget=0,revenue=0,vote_average=9,vote_count=100,genres='[]',
+                     overview='',imdb_id='',poster_path='',release_date='',runtime='',tagline='',homepage='')]
         if source=='movies':
             values += [dict(values[1]),{**values[1],'vote_average':9},{**values[2],'id':'not-an-id'}]
         else:values += [{**values[2],'id':4,'title':'TMDB exclusive'}]
@@ -43,7 +47,7 @@ class AppTest(unittest.TestCase):
     def setUp(self):
         self.temp_case=tempfile.TemporaryDirectory();self.path=Path(self.temp_case.name)/'test.db'
         with db.connection(self.seed) as source,db.connection(self.path) as target:source.backup(target)
-        self.app=create_app(dict(TESTING=True,DATABASE=str(self.path),DATA_DIR=str(self.root),SECRET_KEY='test-secret',FEATURE_CONFIG=str(self.feature_config)))
+        self.app=create_app(dict(TESTING=True,DATABASE=str(self.path),DATA_DIR=str(self.root),SECRET_KEY='test-secret',FEATURE_CONFIG=str(self.feature_config),TMDB_ENV_FILE=str(self.root/'missing.env'),TMDB_CACHE_DIR=str(self.temp_case.name)))
         self.client=self.app.test_client()
     def tearDown(self):self.temp_case.cleanup()
 
@@ -150,14 +154,17 @@ class AppTest(unittest.TestCase):
         self.assertEqual({e['data']['kind'] for e in data['edges']},{'cast','genre'})
         credit=next(e['data'] for e in data['edges'] if e['data']['id']=='cast:1:10')
         self.assertEqual({r['role'] for r in credit['details']},{'Hero','Narrator'})
-        self.assertEqual({r['source'] for r in credit['details']},{'movies'})
+        self.assertEqual({r['source'] for r in credit['details']},{'movies','tmdb'})
         cast=self.client.get(base+'view?node=movie:1&expand=movie:1&edge=cast&role=Hero').json
         self.assertEqual({n['data']['id'] for n in cast['nodes']},{'movie:1','actor:10'})
         expanded=self.client.get(base+'view?node=actor:11&expand=actor:11&min_revenue=4000000').json
         self.assertEqual({n['data']['id'] for n in expanded['nodes']},{'actor:11','movie:1'})
-        # Movie 2 has conflicting source variants, so it cannot qualify for a financial filter.
-        ambiguous=self.client.get(base+'search?kind=movie&min_revenue=1').json
+        # Under source=movies, Movie 2 has conflicting variants so it cannot qualify for a financial filter.
+        ambiguous=self.client.get(base+'search?kind=movie&source=movies&min_revenue=1').json
         self.assertNotIn('movie:2',{r['id'] for r in ambiguous['results']})
+        # Under default Combined mode, Movie 2 uses its coherent TMDB record.
+        combined_fin=self.client.get(base+'search?kind=movie&min_revenue=1').json
+        self.assertIn('movie:2',{r['id'] for r in combined_fin['results']})
         genre=self.client.get(base+'view?node=genre:18&expand=genre:18&edge=genre').json
         self.assertEqual({n['data']['id'] for n in genre['nodes']},{'movie:1','genre:18'})
         changed=self.client.get(base+'view?node=movie:1&node=actor:10&min_budget=20000000').json
@@ -221,8 +228,8 @@ with patch.object(Flask,'run',check):
         self.assertIn({'kind':'genre','value':'Drama'},self.client.get(base+'?kind=movie&q=Dra').json['suggestions'])
         self.assertIn({'kind':'movie','value':"Apostrophe's Movie"},self.client.get(base+'?kind=movie&q=Apo').json['suggestions'])
         self.assertIn({'kind':'role','value':'Hero'},self.client.get(base+'?field=role&role=He').json['suggestions'])
-        self.assertEqual(self.client.get(base+'?kind=actor&q=Third&min_revenue=1').json['suggestions'],[])
-        self.assertIn({'kind':'actor','value':'Third Actor'},self.client.get(base+'?kind=actor&q=Third&source=tmdb&min_revenue=1').json['suggestions'])
+        self.assertEqual(self.client.get(base+'?kind=actor&q=Third&source=movies&min_revenue=1').json['suggestions'],[])
+        self.assertIn({'kind':'actor','value':'Third Actor'},self.client.get(base+'?kind=actor&q=Third&min_revenue=1').json['suggestions'])
         self.assertEqual(self.client.get(base+'?q=A').json['suggestions'],[])
         self.assertEqual(self.client.get(base+'?field=unknown').status_code,400)
         self.assertEqual(self.feature_app({'knowledge_graph':False}).test_client().get(base+'?q=Same').status_code,404)
@@ -236,7 +243,7 @@ with patch.object(Flask,'run',check):
             'six_degrees':['/six-degrees','/api/connections','/api/actor-statistics'],
             'interactive_graph':['/api/neighborhood','/api/expand-node'],
             'similar_movies':['/similar-movies','/api/similar-movies/suggestions'], 'sql_search':['/sql-search'],
-            'manual_entry':['/manual-entry'], 'settings':['/settings'], 'knowledge_graph':['/knowledge-graph',
+            'manual_entry':['/manual-entry'], 'settings':['/settings','/api/settings/tmdb-sync-status'], 'knowledge_graph':['/knowledge-graph',
                 '/api/knowledge-graph/search','/api/knowledge-graph/view','/api/knowledge-graph/suggestions'],
         }
         config=Path(self.temp_case.name)/'all-page-switches.yaml'
@@ -308,7 +315,7 @@ with patch.object(Flask,'run',check):
             self.assertEqual({r['source'] for r in edge['data']['details']},{'movies','tmdb'})
         found=self.client.get(base+'search?source=both&kind=movie&q=TMDB+exclusive').json
         self.assertIn('movie:4',{r['id'] for r in found['results']})
-        self.assertEqual(self.client.get(base+'search?source=both&min_budget=1').status_code,400)
+        self.assertEqual(self.client.get(base+'search?source=both&min_budget=1').status_code,200)
         self.assertEqual(self.client.get(base+'suggestions?source=both&q=Same').status_code,200)
         self.assertEqual(self.client.get(base+'view?source=both&node=genre:18&expand=genre:18').status_code,200)
 
@@ -386,11 +393,14 @@ with patch.object(Flask,'run',check):
                             expected=ascending[field] if direction=='asc' else ascending[field][::-1]
                             self.assertEqual([r['id'] for r in result['rows']],expected)
                             self.assertEqual(result['total'],3)
-            # Missing and ambiguous metrics remain last in either direction.
+            # Missing and ambiguous metrics remain last in either direction under single source.
             for direction,expected in [('asc',[1,3,2,4]),('desc',[3,1,2,4])]:
-                f=validation.query(dict(sort_by='rating',sort_order=direction),'index',c)
+                f=validation.query(dict(source='movies',sort_by='rating',sort_order=direction),'index',c)
                 result=db.query_movies(c,'index',f)
                 self.assertEqual([r['id'] for r in result['rows'] if r['id']<20],expected)
+            # Default Combined mode picks a coherent single source per movie.
+            f=validation.query(dict(sort_by='rating',sort_order='asc'),'index',c)
+            self.assertEqual([r['id'] for r in db.query_movies(c,'index',f)['rows'] if r['id']<20],[1,2,3,4])
             # Title sorting includes movies missing from the selected source.
             c.execute("INSERT INTO films VALUES(23,'Sort fixture Absent')")
             f=validation.query(dict(title='Sort fixture',source='tmdb',sort_by='title',sort_order='asc'),'index',c)
@@ -428,8 +438,12 @@ with patch.object(Flask,'run',check):
     def test_analytics_source_coherence(self):
         with db.connection(self.path) as c:
             f=validation.query({},'gems',c);r=db.query_movies(c,'gems',f)
-            self.assertEqual(r['total'],db.stats(c,'movies')['gems'])
-            self.assertEqual([x['id'] for x in r['rows']],[1])
+            self.assertEqual(f['source'],'both')
+            self.assertEqual(r['total'],db.stats(c,'both')['gems'])
+            self.assertEqual([x['id'] for x in r['rows']],[2,1])
+            f_movies=validation.query({'source':'movies'},'gems',c);r_movies=db.query_movies(c,'gems',f_movies)
+            self.assertEqual(r_movies['total'],db.stats(c,'movies')['gems'])
+            self.assertEqual([x['id'] for x in r_movies['rows']],[1])
             f=validation.query({'min_rating':'7.6','source':'movies'},'index',c)
             self.assertEqual(db.query_movies(c,'index',f)['total'],1) # Only movie 3; movie 2 ambiguous, movie 4 missing.
             f=validation.query({'min_rating':'7.6','source':'tmdb'},'index',c)
@@ -446,10 +460,17 @@ with patch.object(Flask,'run',check):
         self.assertEqual(data['defaults'],['movies','actors','gems','bombs'])
         metrics={m['id']:m for m in data['metrics']}
         self.assertEqual(metrics['movies']['value'],4)
-        self.assertEqual(metrics['gems']['value'],1)
-        self.assertEqual(metrics['average_rating']['value'],8.25)
-        self.assertEqual(metrics['average_budget']['value'],10_000_000)
-        self.assertEqual(metrics['total_revenue']['value'],5_000_000)
+        self.assertEqual(metrics['gems']['value'],2)
+        self.assertEqual(metrics['average_rating']['value'],8.375)
+        self.assertEqual(metrics['average_budget']['value'],5_500_000)
+        self.assertEqual(metrics['total_revenue']['value'],7_000_000)
+        self.assertIn('Combined sources',metrics['average_rating']['scope'])
+        movies_only=self.dashboard_payload(self.client.get('/movie-search?source=movies'))
+        movies_metrics={m['id']:m for m in movies_only['metrics']}
+        self.assertEqual(movies_metrics['gems']['value'],1)
+        self.assertEqual(movies_metrics['average_rating']['value'],8.25)
+        self.assertEqual(movies_metrics['average_budget']['value'],10_000_000)
+        self.assertEqual(movies_metrics['total_revenue']['value'],5_000_000)
         tmdb=self.dashboard_payload(self.client.get('/movie-search?source=tmdb'))
         selected={m['id']:m for m in tmdb['metrics']}
         self.assertEqual(selected['average_rating']['value'],8.5)
@@ -804,7 +825,7 @@ with patch.object(Flask,'run',check):
             aid=c.execute("SELECT id FROM people WHERE name='New Actor'").fetchone()[0]
             self.assertLess(aid,0)
             self.assertNotEqual(db.version(c),before)
-            self.assertEqual(c.execute("SELECT COUNT(*) FROM sqlite_master WHERE type='table'").fetchone()[0],7)
+            self.assertEqual(c.execute("SELECT COUNT(*) FROM sqlite_master WHERE type='table'").fetchone()[0],len(db.CATALOG_TABLES))
             self.assertFalse(c.execute('PRAGMA foreign_key_check').fetchall())
         self.assertIn(b'Manual entries',self.client.get(response.location).data)
         self.assertIn(b'Manual&#39;s Movie',self.client.get('/movie-search?source=manual&min_rating=8').data)
@@ -838,6 +859,160 @@ with patch.object(Flask,'run',check):
             self.assertEqual(db.version(c),before)
             self.assertEqual(c.execute('SELECT COUNT(*) FROM films').fetchone()[0],4)
             self.assertFalse(c.execute("SELECT 1 FROM film_values WHERE source='manual'").fetchone())
+
+    def test_tmdb_media_enrichment_cache_and_rebuild_persistence(self):
+        from src import tmdb_api
+        detail = self.client.get('/movie/1')
+        self.assertEqual(detail.status_code, 200)
+        self.assertIn(b'A test plot summary.', detail.data)
+        self.assertIn(b'https://www.imdb.com/title/tt0114709/', detail.data)
+        self.assertIn(b'https://image.tmdb.org/t/p/w500/poster1.jpg', detail.data)
+        self.assertIn(b'TMDB API', detail.data)
+
+        env_path = Path(self.temp_case.name) / '.env'
+        env_path.write_text('TMDB_READ_TOKEN=demo-token\n')
+        cache_dir = Path(self.temp_case.name) / 'TMDB API Cache'
+        app = create_app(dict(TESTING=True, DATABASE=str(self.path), DATA_DIR=str(self.temp_case.name),
+                              SECRET_KEY='test-secret', FEATURE_CONFIG=str(self.feature_config),
+                              TMDB_ENV_FILE=str(env_path), TMDB_CACHE_DIR=str(cache_dir)))
+        client = app.test_client()
+
+        def fake_movie(movie_id, creds, include_credits=False):
+            if int(movie_id) == 2:
+                return {
+                    'id': 2, 'title': 'Second', 'overview': 'API enriched summary.',
+                    'tagline': 'Live tagline', 'release_date': '2020-01-15', 'runtime': 105,
+                    'imdb_id': 'tt1234567', 'poster_path': '/api2.jpg', 'backdrop_path': '/bg2.jpg',
+                    'homepage': 'https://second.example.com',
+                    'budget': 5000000, 'revenue': 12000000, 'vote_average': 8.2, 'vote_count': 500,
+                    'genres': [{'id': 18, 'name': 'Drama'}],
+                    'videos': {'results': [{'site': 'YouTube', 'type': 'Trailer', 'official': True, 'key': 'dQw4w9WgXcQ'}]},
+                }
+            return {
+                'id': 999001, 'title': 'Future Release', 'overview': 'Imported from TMDB feed.',
+                'tagline': 'Brand new', 'release_date': '2026-06-01', 'runtime': 120,
+                'imdb_id': 'tt9990001', 'poster_path': '/future.jpg', 'backdrop_path': None,
+                'homepage': '', 'budget': 20000000, 'revenue': 85000000, 'vote_average': 8.4, 'vote_count': 1200,
+                'genres': [{'id': 28, 'name': 'Action'}],
+                'credits': {'cast': [{'id': 10, 'name': 'Same Name', 'character': 'Lead', 'order': 0}]},
+                'videos': {'results': [{'site': 'YouTube', 'type': 'Trailer', 'official': True, 'key': 'abcDEF12345'}]},
+            }
+
+        def fake_list(feed, page, creds):
+            return {'results': [{'id': 999001}]}
+
+        with db.connection(self.path) as c:
+            before_version = db.version(c)
+        with patch.object(tmdb_api, 'fetch_movie', side_effect=fake_movie):
+            enriched = client.get('/movie/2')
+            self.assertEqual(enriched.status_code, 200)
+            self.assertIn(b'API enriched summary.', enriched.data)
+            self.assertIn(b'https://www.youtube.com/watch?v=dQw4w9WgXcQ', enriched.data)
+            self.assertIn(b'https://www.imdb.com/title/tt1234567/', enriched.data)
+        with db.connection(self.path) as c:
+            self.assertEqual(db.version(c), before_version)
+        self.assertTrue(tmdb_api.cache_file(cache_dir).is_file())
+
+        client.get('/settings')
+        with client.session_transaction() as session:
+            token = session['csrf']
+        with patch.object(tmdb_api, 'fetch_movie', side_effect=fake_movie), \
+             patch.object(tmdb_api, 'fetch_movie_list', side_effect=fake_list):
+            resp = client.post('/settings', data={'csrf_token': token, 'action': 'tmdb-import', 'feed': 'popular', 'pages': '1'})
+            self.assertEqual(resp.status_code, 303)
+        self.assertIn(b'Imported 1 movies from TMDB popular', client.get('/settings').data)
+        self.assertIn(b'Future Release', client.get('/movie/999001').data)
+
+        # Copy base CSVs into temp_case.name so run_ingestion rebuilds from CSV + TMDB API Cache CSV.
+        import shutil
+        for folder in ('TMDB 5000 Movie Dataset', 'The Movies Dataset'):
+            shutil.copytree(self.root / folder, Path(self.temp_case.name) / folder)
+        report = run_ingestion(Path(self.temp_case.name), 'both', db_path=self.path)
+        self.assertEqual(report['movies'], 5)
+        self.assertEqual(report['tmdb_api_cached'], 2)
+        self.assertIn(b'API enriched summary.', client.get('/movie/2').data)
+        self.assertIn(b'Future Release', client.get('/movie/999001').data)
+
+    def test_tmdb_discover_sync_resume_and_background_job(self):
+        from src import similarity, tmdb_api
+        env_path = Path(self.temp_case.name) / '.env'
+        env_path.write_text('TMDB_READ_TOKEN=demo-token\n')
+        cache_dir = Path(self.temp_case.name) / 'TMDB API Cache'
+        app = create_app(dict(TESTING=True, DATABASE=str(self.path), DATA_DIR=str(self.temp_case.name),
+                              SECRET_KEY='test-secret', FEATURE_CONFIG=str(self.feature_config),
+                              TMDB_ENV_FILE=str(env_path), TMDB_CACHE_DIR=str(cache_dir)))
+        client = app.test_client()
+
+        seen_discover = []
+        fetch_calls = []
+
+        def fake_discover(year, page, creds, min_votes=50):
+            seen_discover.append((year, page, min_votes))
+            if year == 2024 and page == 1:
+                return {'total_pages': 1, 'results': [{'id': 777001}, {'id': 777002}]}
+            if year == 2025 and page == 1:
+                return {'total_pages': 1, 'results': [{'id': 777003}]}
+            return {'total_pages': 1, 'results': []}
+
+        def fake_movie(movie_id, creds, include_credits=False):
+            fetch_calls.append(int(movie_id))
+            return {
+                'id': int(movie_id),
+                'title': f'Discovered {movie_id}',
+                'overview': f'Overview for {movie_id}',
+                'release_date': '2024-05-01',
+                'runtime': 110,
+                'imdb_id': f'tt{movie_id}',
+                'poster_path': f'/{movie_id}.jpg',
+                'budget': 10000000,
+                'revenue': 25000000,
+                'vote_average': 7.8,
+                'vote_count': 250,
+                'genres': [{'id': 18, 'name': 'Drama'}],
+                'credits': {'cast': [{'id': 10, 'name': 'Same Name', 'character': 'Star', 'order': 0}]},
+                'videos': {'results': [{'site': 'YouTube', 'type': 'Trailer', 'official': True, 'key': 'xyz1234567'}]},
+            }
+
+        summary = tmdb_api.discover_sync(
+            self.path, cache_dir, {'read_token': 'demo-token', 'api_key': None},
+            from_year=2024, to_year=2025, min_votes=50, max_per_year=1,
+            fetcher=fake_movie, discover_fetcher=fake_discover,
+            rebuild_similarity_fn=similarity.build,
+        )
+        self.assertEqual(summary['state'], 'completed')
+        self.assertEqual(summary['new_movies'], 2)
+        self.assertEqual(summary['indexed_movies'], 6)
+        self.assertEqual(seen_discover, [(2024, 1, 50), (2025, 1, 50)])
+        self.assertEqual(sorted(fetch_calls), [777001, 777003])
+
+        # Resuming with skip_cached=True skips the 2 already-cached movies and fetches only 777002.
+        fetch_calls.clear()
+        resumed = tmdb_api.discover_sync(
+            self.path, cache_dir, {'read_token': 'demo-token', 'api_key': None},
+            from_year=2024, to_year=2025, min_votes=50,
+            fetcher=fake_movie, discover_fetcher=fake_discover,
+        )
+        self.assertEqual(resumed['skipped_cached'], 2)
+        self.assertEqual(resumed['new_movies'], 1)
+        self.assertEqual(fetch_calls, [777002])
+
+        # Background job route validation and status polling.
+        client.get('/settings')
+        with client.session_transaction() as session:
+            token = session['csrf']
+        self.assertEqual(client.post('/settings', data={'csrf_token': token, 'action': 'tmdb-discover', 'from_year': '2025', 'to_year': '2024'}).status_code, 400)
+        with patch.object(tmdb_api, 'discover_year_page', side_effect=fake_discover), \
+             patch.object(tmdb_api, 'fetch_movie', side_effect=fake_movie):
+            started = client.post('/settings', data={'csrf_token': token, 'action': 'tmdb-discover', 'from_year': '2024', 'to_year': '2025', 'min_votes': '50', 'skip_cached': 'yes'})
+            self.assertEqual(started.status_code, 303)
+            import time
+            for _ in range(50):
+                st = client.get('/api/settings/tmdb-sync-status').json
+                if st['state'] != 'running':
+                    break
+                time.sleep(0.05)
+            self.assertEqual(st['state'], 'completed')
+            self.assertEqual(st['skipped_cached'], 3)
 
     def test_factory_does_not_initialize_database(self):
         path=Path(self.temp_case.name)/'nonexistent.db'

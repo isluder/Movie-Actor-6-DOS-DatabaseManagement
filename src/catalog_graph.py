@@ -12,7 +12,7 @@ TABLES = {'movie': ('films', 'title'), 'actor': ('people', 'name'), 'genre': ('c
 
 def filters(raw, c):
     errors = {}
-    f = {'source': raw.get('source', 'movies'), 'kind': raw.get('kind', 'movie'),
+    f = {'source': raw.get('source', 'both'), 'kind': raw.get('kind', 'movie'),
          'q': raw.get('q', '').strip()[:200], 'role': raw.get('role', '').strip()[:200],
          'edge': raw.get('edge', 'both')}
     if f['source'] not in (*db.SOURCES,'both'):errors['source'] = 'Choose a listed source.'
@@ -28,8 +28,6 @@ def filters(raw, c):
     if f['genre_id'] is not None and not c.execute('SELECT 1 FROM catalog_genres WHERE id=?', (f['genre_id'],)).fetchone():
         errors['genre_id'] = 'Choose a listed genre.'
     f['offset'] = valid.numeric(raw, 'offset', errors, True, 0, 1_000_000, 0)
-    if f['source']=='both' and any(f[key] is not None for key in ('min_budget','max_budget','min_revenue','max_revenue')):
-        errors['source']='Choose one numerical source before filtering budget or revenue.'
     if errors:raise valid.ValidationError(errors)
     return f
 
@@ -46,7 +44,7 @@ def eligible(f):
         terms.append('EXISTS(SELECT 1 FROM film_genres g WHERE g.movie_id=m.id AND g.genre_id=:genre_id AND (g.source=:source OR :source=:combined))')
     if f['role']:
         terms.append('EXISTS(SELECT 1 FROM cast_roles cr WHERE cr.movie_id=m.id AND (cr.source=:source OR :source=:combined) AND instr(lower(cr.role),lower(:role))>0)')
-    metrics=db.METRICS if f['source']!='both' else '''WITH metrics AS (SELECT f.id,f.title display_title,f.title,1 variants FROM films f WHERE EXISTS(SELECT 1 FROM film_values v WHERE v.movie_id=f.id)) '''
+    metrics = db.metrics_cte(f['source'])
     return metrics + ', eligible AS (SELECT m.* FROM metrics m WHERE ' + ' AND '.join(terms) + ') ', params
 
 

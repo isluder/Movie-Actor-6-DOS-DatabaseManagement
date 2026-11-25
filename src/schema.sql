@@ -55,6 +55,22 @@ CREATE TABLE IF NOT EXISTS catalog_meta (
     value TEXT NOT NULL
 );
 
+-- Rich display metadata and media links imported from CSVs and/or cached from TMDB API.
+CREATE TABLE IF NOT EXISTS film_media (
+    movie_id INTEGER PRIMARY KEY REFERENCES films(id) ON DELETE CASCADE,
+    overview TEXT,
+    tagline TEXT,
+    release_date TEXT,
+    runtime INTEGER CHECK (runtime >= 0),
+    imdb_id TEXT,
+    poster_path TEXT,
+    backdrop_path TEXT,
+    homepage TEXT,
+    trailer_key TEXT,
+    media_source TEXT NOT NULL,
+    updated_at TEXT
+);
+
 CREATE INDEX IF NOT EXISTS cast_by_actor ON cast_roles(actor_id, movie_id, source);
 CREATE INDEX IF NOT EXISTS cast_by_movie ON cast_roles(movie_id, source, actor_id);
 CREATE INDEX IF NOT EXISTS values_by_source ON film_values(source, movie_id);

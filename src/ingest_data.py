@@ -11,9 +11,10 @@ import tempfile
 import uuid
 
 try:
-    from . import database as db
+    from . import database as db, tmdb_api
 except ImportError:
     import database as db
+    import tmdb_api
 
 DATA_DIR = db.BASE_DIR.parent / 'CSV-Files'
 DATASETS = {'tmdb': ('TMDB 5000 Movie Dataset','tmdb_5000_movies.csv','tmdb_5000_credits.csv'),
@@ -77,6 +78,20 @@ def import_source(c,source,movies_path,credits_path,max_cast,report):
                     c.execute('INSERT OR IGNORE INTO films(id,title) VALUES(?,?)',(mid,title))
                     c.execute('''INSERT OR IGNORE INTO film_values(movie_id,source,title,budget,revenue,vote_average,vote_count,signature)
                         VALUES(?,?,?,?,?,?,?,?)''',(mid,source,*values.values(),signature))
+                    media = {
+                        'overview': tmdb_api.clean_text(row.get('overview'), 5000),
+                        'tagline': tmdb_api.clean_text(row.get('tagline'), 500),
+                        'release_date': tmdb_api.clean_release_date(row.get('release_date')),
+                        'runtime': tmdb_api.clean_runtime(row.get('runtime')),
+                        'imdb_id': tmdb_api.clean_imdb_id(row.get('imdb_id')),
+                        'poster_path': tmdb_api.clean_image_path(row.get('poster_path')),
+                        'backdrop_path': None,
+                        'homepage': tmdb_api.clean_homepage(row.get('homepage')),
+                        'trailer_key': None,
+                        'updated_at': None,
+                    }
+                    if any(v is not None for v in media.values()):
+                        tmdb_api.upsert_media(c, mid, media, source, prefer_new=False)
                     for g in genres:
                         try:gid=identity(g.get('id'));name=str(g.get('name') or '').strip();assert name
                         except (ValueError,AssertionError):continue
@@ -113,6 +128,60 @@ def import_source(c,source,movies_path,credits_path,max_cast,report):
     return expected
 
 
+def import_api_cache(c, data_dir):
+    """Restore TMDB API media and synced records persisted in tmdb_api_cache.csv."""
+    cache_path = tmdb_api.cache_file(tmdb_api.default_cache_dir(data_dir))
+    if not cache_path.is_file():
+        return set(), 0
+    restored_ids = set()
+    restored_count = 0
+    with cache_path.open(encoding='utf-8-sig', newline='') as handle:
+        for row in csv.DictReader(handle):
+            try:
+                mid = identity(row.get('id'))
+            except ValueError:
+                continue
+            title = tmdb_api.clean_text(row.get('title'), 300)
+            if not title:
+                continue
+            try:
+                genres = parse_json_or_literal(row.get('genres', ''))
+            except (ValueError, SyntaxError, TypeError):
+                genres = []
+            try:
+                cast = parse_json_or_literal(row.get('cast', ''))
+            except (ValueError, SyntaxError, TypeError):
+                cast = []
+            entry = {
+                'id': mid,
+                'title': title,
+                'budget': number(row.get('budget'), True),
+                'revenue': number(row.get('revenue'), True),
+                'vote_average': number(row.get('vote_average'), maximum=10),
+                'vote_count': number(row.get('vote_count'), True),
+                'genres': [{'id': int(g['id']), 'name': str(g['name'])} for g in genres if g.get('id') and g.get('name')],
+                'cast': cast,
+                'overview': tmdb_api.clean_text(row.get('overview'), 5000),
+                'tagline': tmdb_api.clean_text(row.get('tagline'), 500),
+                'release_date': tmdb_api.clean_release_date(row.get('release_date')),
+                'runtime': tmdb_api.clean_runtime(row.get('runtime')),
+                'imdb_id': tmdb_api.clean_imdb_id(row.get('imdb_id')),
+                'poster_path': tmdb_api.clean_image_path(row.get('poster_path')),
+                'backdrop_path': tmdb_api.clean_image_path(row.get('backdrop_path')),
+                'homepage': tmdb_api.clean_homepage(row.get('homepage')),
+                'trailer_key': tmdb_api.clean_trailer_key(row.get('trailer_key')),
+                'updated_at': tmdb_api.clean_text(row.get('updated_at'), 40),
+            }
+            exists_in_films = bool(c.execute('SELECT 1 FROM films WHERE id=?', (mid,)).fetchone())
+            include_values = row.get('include_in_values') == '1' or not exists_in_films
+            if include_values:
+                tmdb_api.apply_api_values(c, entry)
+                restored_ids.add(mid)
+            tmdb_api.upsert_media(c, mid, entry, 'tmdb_api', prefer_new=True)
+            restored_count += 1
+    return restored_ids, restored_count
+
+
 def stage_catalog(path, selection='both', data_dir=DATA_DIR, max_cast=None):
     if selection not in ('both','tmdb','movies','demo'):raise ValueError('Unknown dataset selection')
     if max_cast is not None and max_cast<1:raise ValueError('Cast cap must be positive')
@@ -145,6 +214,11 @@ def stage_catalog(path, selection='both', data_dir=DATA_DIR, max_cast=None):
                 print(f'Importing {source} metadata and complete credits…',flush=True)
                 sets.append(import_source(c,source,*paths[source],max_cast,report))
         expected=set.union(*sets)
+        if selection!='demo':
+            api_ids, api_cached = import_api_cache(c, data_dir)
+            expected |= api_ids
+            if api_cached:
+                report['tmdb_api_cached'] = api_cached
         actual={r[0] for r in c.execute('SELECT id FROM films')}
         if actual!=expected:raise ValueError('Combined catalog ID coverage failed')
         if c.execute('PRAGMA foreign_key_check').fetchone():raise ValueError('Foreign key check failed')
@@ -167,7 +241,7 @@ def activate(stage, target):
     backup=backup_dir/(target.stem+'-'+datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')+'.db')
     # Child tables come first so old schemas with foreign keys can also migrate.
     obsolete = ['saved_queries','login_attempts','users','cast_suppressions','edit_history',
-                'local_overrides','film_genres','cast_roles','actor_names','film_values',
+                'local_overrides','film_media','film_genres','cast_roles','actor_names','film_values',
                 'source_records','source_files','catalog_genres','people','films',
                 'import_runs','catalog_meta','Movie_Cast','Genres','Genre_Types','Actors','Movies']
     with db.connection(target) as c:

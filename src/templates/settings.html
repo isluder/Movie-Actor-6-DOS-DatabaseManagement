@@ -5,7 +5,7 @@
   <div>
     <p class="eyebrow">Catalog administration</p>
     <h1>Settings</h1>
-    <p class="page-intro">Inspect catalog health, rebuild the SQLite movie database from source CSV files, and rebuild the movie similarity index.</p>
+    <p class="page-intro">Inspect catalog health, sync movie details and releases from TMDB, rebuild the SQLite movie database, and rebuild the movie similarity index.</p>
   </div>
 </header>
 
@@ -63,6 +63,171 @@
   <section class="panel results-panel settings-card">
     <div class="results-heading">
       <div>
+        <p class="eyebrow">Live Metadata & Releases</p>
+        <h2>TMDB API Sync</h2>
+      </div>
+      {% if tmdb_status.configured %}
+        <span class="status-pill status-ready">Key configured</span>
+      {% else %}
+        <span class="status-pill status-warn">Key missing</span>
+      {% endif %}
+    </div>
+
+    <div class="settings-details">
+      {% if tmdb_status.configured %}
+        <p>Credentials detected. Viewing a movie page automatically caches its poster, trailer, and details; you can also sync batches here. All API fetches are saved to <code>tmdb_api_cache.csv</code> so database rebuilds preserve them.</p>
+      {% else %}
+        <p>Paste your free TMDB Read Access Token or API Key into <code>.env</code> (<code>TMDB_READ_TOKEN=...</code> or <code>TMDB_API_KEY=...</code>) to fetch trailers, updated posters, and newer movies.</p>
+      {% endif %}
+
+      <dl class="settings-meta">
+        <div><dt>With posters</dt><dd>{{ '{:,}'.format(tmdb_status.coverage.with_poster) }}</dd></div>
+        <div><dt>With IMDb links</dt><dd>{{ '{:,}'.format(tmdb_status.coverage.with_imdb) }}</dd></div>
+        <div><dt>With trailers</dt><dd>{{ '{:,}'.format(tmdb_status.coverage.with_trailer) }}</dd></div>
+        <div><dt>CSV cache rows</dt><dd>{{ '{:,}'.format(tmdb_status.cache.rows) }}</dd></div>
+      </dl>
+    </div>
+
+    <form method="post" class="settings-form" data-busy-form>
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="action" value="tmdb-enrich">
+      <div class="form-group">
+        <label for="tmdb-enrich-limit">Enrich uncached catalog movies (posters, trailers, IMDb, summaries)</label>
+        <select id="tmdb-enrich-limit" name="limit">
+          <option value="10">10 movies</option>
+          <option value="25" selected>25 movies</option>
+          <option value="50">50 movies</option>
+          <option value="100">100 movies</option>
+        </select>
+      </div>
+      <label class="checkbox-item settings-check">
+        <input type="checkbox" name="include_values" value="yes" checked>
+        <span>Also save live TMDB ratings &amp; box office as a <code>TMDB Live API</code> source</span>
+      </label>
+      <div class="form-actions">
+        <button class="btn btn-primary" type="submit" {% if not (db_status.ready and tmdb_status.configured) %}disabled{% endif %} data-busy-label="Syncing from TMDB…">Enrich movie batch</button>
+      </div>
+      <p class="hint settings-busy-status" role="status" aria-live="polite"></p>
+    </form>
+
+    <form method="post" class="settings-form" data-busy-form>
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="action" value="tmdb-import">
+      <div class="settings-inline-fields">
+        <div class="form-group">
+          <label for="tmdb-feed">TMDB movie feed</label>
+          <select id="tmdb-feed" name="feed">
+            <option value="popular">Popular movies</option>
+            <option value="now_playing">Now playing</option>
+            <option value="top_rated">Top rated</option>
+            <option value="upcoming">Upcoming</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label for="tmdb-pages">Pages (20 movies/page)</label>
+          <select id="tmdb-pages" name="pages">
+            <option value="1" selected>1 page (20 movies)</option>
+            <option value="2">2 pages (40 movies)</option>
+            <option value="3">3 pages (60 movies)</option>
+          </select>
+        </div>
+      </div>
+      <div class="form-actions">
+        <button class="btn btn-secondary" type="submit" {% if not (db_status.ready and tmdb_status.configured) %}disabled{% endif %} data-busy-label="Importing TMDB feed…">Import feed into catalog</button>
+      </div>
+      <p class="hint settings-busy-status" role="status" aria-live="polite"></p>
+    </form>
+
+    <p class="tmdb-attribution">
+      <a class="tmdb-badge" href="https://www.themoviedb.org/" target="_blank" rel="noopener" aria-label="The Movie Database (TMDB)">
+        <svg viewBox="0 0 90 18" width="76" height="15" aria-hidden="true"><rect width="90" height="18" rx="4" fill="#0d253f"/><text x="10" y="13" fill="#01b4e4" font-family="system-ui, sans-serif" font-size="11" font-weight="800" letter-spacing="1.2">TMDB</text><rect x="55" y="5.5" width="26" height="7" rx="3.5" fill="#90cea1"/></svg>
+      </a>
+      <span>Data and images provided by <a href="https://developer.themoviedb.org/" target="_blank" rel="noopener">TMDB</a>. Not endorsed or certified by TMDB.</span>
+    </p>
+  </section>
+
+  {% set job = tmdb_status.discover_job %}
+  <section class="panel results-panel settings-card">
+    <div class="results-heading">
+      <div>
+        <p class="eyebrow">Catch Up 2018–2026</p>
+        <h2>Year-by-Year Discovery</h2>
+      </div>
+      <span id="tmdb-discover-pill" class="status-pill {{ 'status-warn' if job.state == 'running' else 'status-ready' if job.state == 'completed' else 'status-missing' if job.state == 'failed' else 'source-pill' }}">
+        {{ job.state|capitalize if job.state != 'idle' else 'Idle' }}
+      </span>
+    </div>
+
+    <div class="settings-details">
+      <p>The base CSV catalog starts in <strong>1874</strong> and tapers off after <strong>2017</strong>. Run a background job here to scan TMDB year by year, import cast, genres, ratings, posters, IMDb links, and trailers, and save everything to <code>tmdb_api_cache.csv</code>.</p>
+    </div>
+
+    <div class="discover-progress-box" id="tmdb-discover-box" data-sync-state="{{ job.state }}" {% if job.state == 'idle' %}hidden{% endif %}>
+      <div class="discover-progress-top">
+        <strong id="tmdb-discover-message">{{ job.message }}</strong>
+        <span id="tmdb-discover-percent">{{ '%.1f'|format(job.percent or 0) }}%</span>
+      </div>
+      <progress id="tmdb-discover-progress" max="100" value="{{ job.percent or 0 }}"></progress>
+      <p class="hint" id="tmdb-discover-counts">
+        {% if job.state != 'idle' %}
+          Discovered {{ '{:,}'.format(job.discovered or 0) }} · Imported {{ '{:,}'.format(job.completed or 0) }} / {{ '{:,}'.format(job.total or 0) }} ({{ '{:,}'.format(job.new_movies or 0) }} new, {{ '{:,}'.format(job.updated_movies or 0) }} updated{% if job.skipped_cached %}, {{ '{:,}'.format(job.skipped_cached) }} cached{% endif %}{% if job.failed %}, {{ '{:,}'.format(job.failed) }} failed{% endif %}) · {{ job.elapsed_seconds or 0 }}s
+        {% endif %}
+      </p>
+    </div>
+
+    <form method="post" class="settings-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="action" value="tmdb-discover">
+
+      <div class="settings-inline-fields">
+        <div class="form-group">
+          <label for="discover-from-year">From year</label>
+          <input id="discover-from-year" name="from_year" type="number" min="1870" max="2030" value="2018" required>
+        </div>
+        <div class="form-group">
+          <label for="discover-to-year">To year</label>
+          <input id="discover-to-year" name="to_year" type="number" min="1870" max="2030" value="2026" required>
+        </div>
+        <div class="form-group">
+          <label for="discover-min-votes">Minimum votes</label>
+          <input id="discover-min-votes" name="min_votes" type="number" min="0" max="100000" value="50" required>
+        </div>
+        <div class="form-group">
+          <label for="discover-max-year">Max movies / year</label>
+          <select id="discover-max-year" name="max_per_year">
+            <option value="" selected>All matching</option>
+            <option value="250">Top 250 / year</option>
+            <option value="500">Top 500 / year</option>
+            <option value="1000">Top 1,000 / year</option>
+          </select>
+        </div>
+      </div>
+
+      <label class="checkbox-item settings-check">
+        <input type="checkbox" name="skip_cached" value="yes" checked>
+        <span>Skip movies already synced in <code>tmdb_api_cache.csv</code> (resumable)</span>
+      </label>
+
+      <label class="checkbox-item settings-check">
+        <input type="checkbox" name="rebuild_similarity" value="yes" checked>
+        <span>Automatically rebuild the similarity index when finished</span>
+      </label>
+
+      <div class="form-actions">
+        <button class="btn btn-primary" id="tmdb-discover-start" type="submit" {% if not (db_status.ready and tmdb_status.configured) or job.state == 'running' %}disabled{% endif %}>Start background sync</button>
+      </div>
+    </form>
+
+    <form method="post" id="tmdb-discover-cancel-form" {% if job.state != 'running' %}hidden{% endif %}>
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="action" value="tmdb-discover-cancel">
+      <button class="btn btn-danger btn-sm" type="submit">Stop background sync</button>
+    </form>
+  </section>
+
+  <section class="panel results-panel settings-card">
+    <div class="results-heading">
+      <div>
         <p class="eyebrow">SQLite Catalog</p>
         <h2>Database</h2>
       </div>
@@ -75,7 +240,7 @@
 
     <div class="settings-details">
       {% if db_status.ready %}
-        <p>The catalog database is initialized and serving queries. Rebuilding stages and validates a fresh database, backs up the current file to <code>src/backups/</code>, and swaps it atomically.</p>
+        <p>The catalog database is initialized and serving queries. Rebuilding stages and validates a fresh database, backs up the current file to <code>src/backups/</code>, and swaps it atomically while preserving <code>tmdb_api_cache.csv</code>.</p>
       {% else %}
         <p>The catalog database has not been initialized yet. Choose a dataset below to import the movie catalog from <code>CSV-Files/</code>.</p>
       {% endif %}

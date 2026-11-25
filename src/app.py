@@ -12,7 +12,7 @@ from urllib.parse import urlencode
 import click
 from flask import Flask, abort, g, session, jsonify, redirect, render_template, request, url_for, has_request_context, flash
 try:
-    from . import database as db, graph, validation as valid, features, dashboard, sql_search as sql_tools, similarity, catalog_graph
+    from . import database as db, graph, validation as valid, features, dashboard, sql_search as sql_tools, similarity, catalog_graph, tmdb_api
     from .ingest_data import run_ingestion, DATA_DIR
 except ImportError:
     import database as db
@@ -23,6 +23,7 @@ except ImportError:
     import sql_search as sql_tools
     import similarity
     import catalog_graph
+    import tmdb_api
     from ingest_data import run_ingestion, DATA_DIR
 
 PAGES={page:features.LABELS[key] for page,key in features.PAGE_FEATURES.items()}
@@ -31,8 +32,12 @@ def create_app(config=None):
     app=Flask(__name__)
     app.config.from_mapping(DATABASE=db.DB_PATH,DATA_DIR=str(DATA_DIR),SECRET_KEY=os.environ.get('MOVIE_SECRET_KEY') or secrets.token_hex(32),
         FEATURE_CONFIG=os.environ.get('MOVIE_CONFIG_FILE',str(features.DEFAULT_CONFIG)),
+        TMDB_ENV_FILE=os.environ.get('TMDB_ENV_FILE',str(tmdb_api.DEFAULT_ENV_PATH)),
+        TMDB_CACHE_DIR=None,
         MAX_CONTENT_LENGTH=1024*1024)
     app.config.update(config or {})
+    def tmdb_cache_dir():
+        return Path(app.config['TMDB_CACHE_DIR']) if app.config.get('TMDB_CACHE_DIR') else tmdb_api.default_cache_dir(app.config['DATA_DIR'])
     app.config['FEATURES']=features.load_features(app.config['FEATURE_CONFIG'],app.config.get('FEATURES'))
     flags=app.config['FEATURES']
     enabled_pages={page:label for page,label in PAGES.items() if flags[features.PAGE_FEATURES[page]]}
@@ -111,8 +116,9 @@ def create_app(config=None):
             except valid.ValidationError as e:
                 errors=e.errors;result=dict(rows=[],total=0,size=50 if page_type=='index' else 25,sql='',excluded={})
             genre_list=db.genres(c)
-            counts=db.stats(c,f.get('source','movies')) if not errors and flags['dashboard'] and page_type in dashboard.DEFAULTS else None
-            dashboard_data=dashboard.cards(counts,result,db.SOURCES[f['source']],page_type,flags) if counts is not None else None
+            counts=db.stats(c,f.get('source','both')) if not errors and flags['dashboard'] and page_type in dashboard.DEFAULTS else None
+            source_label='Combined sources' if f.get('source','both')=='both' else db.SOURCES[f['source']]
+            dashboard_data=dashboard.cards(counts,result,source_label,page_type,flags) if counts is not None else None
             if page_type=='differences' and flags['dashboard'] and not errors:
                 dashboard_data=dashboard.difference_cards(result)
         page=int(f.get('page') or 1) if not errors else 1
@@ -249,10 +255,104 @@ def create_app(config=None):
                         return redirect(url_for('settings'), code=303)
                     except (ValueError, OSError, sqlite3.Error) as exc:
                         error = str(exc)
+            elif action == 'tmdb-enrich':
+                creds = tmdb_api.get_credentials(app.config['TMDB_ENV_FILE'])
+                if not g.ready:
+                    error = 'Initialize the database before syncing from TMDB.'
+                elif not (creds['read_token'] or creds['api_key']):
+                    error = 'Add your TMDB API Read Access Token or API Key to .env first.'
+                else:
+                    try:
+                        limit = int(request.form.get('limit', '25'))
+                        if not 1 <= limit <= 200:
+                            raise ValueError()
+                    except ValueError:
+                        error = 'Choose a batch size between 1 and 200.'
+                    else:
+                        include_values = request.form.get('include_values') == 'yes'
+                        summary = tmdb_api.batch_enrich(app.config['DATABASE'], tmdb_cache_dir(), creds,
+                                                        limit=limit, include_values=include_values)
+                        msg = f"TMDB sync enriched {summary['enriched']} movies"
+                        if summary['failed']:
+                            msg += f" ({summary['failed']} failed)"
+                        msg += f". Saved to {tmdb_api.CACHE_FILENAME}."
+                        if summary['enriched'] and include_values:
+                            msg += ' Catalog values updated — rebuild the similarity index if needed.'
+                        flash(msg, 'success' if summary['enriched'] or not summary['failed'] else 'error')
+                        return redirect(url_for('settings'), code=303)
+            elif action == 'tmdb-import':
+                creds = tmdb_api.get_credentials(app.config['TMDB_ENV_FILE'])
+                feed = request.form.get('feed', 'popular')
+                if not g.ready:
+                    error = 'Initialize the database before importing from TMDB.'
+                elif not (creds['read_token'] or creds['api_key']):
+                    error = 'Add your TMDB API Read Access Token or API Key to .env first.'
+                elif feed not in tmdb_api.FEEDS:
+                    error = 'Choose a valid TMDB feed.'
+                else:
+                    try:
+                        pages = int(request.form.get('pages', '1'))
+                        if not 1 <= pages <= 5:
+                            raise ValueError()
+                    except ValueError:
+                        error = 'Choose 1 to 5 pages to import.'
+                    else:
+                        try:
+                            summary = tmdb_api.import_feed(app.config['DATABASE'], tmdb_cache_dir(), creds,
+                                                           feed=feed, pages=pages)
+                            msg = (f"Imported {summary['imported']} movies from TMDB {feed} "
+                                   f"({summary['new_movies']} new, {summary['updated_movies']} updated). "
+                                   f"Saved to {tmdb_api.CACHE_FILENAME}.")
+                            if summary['failed']:
+                                msg += f" ({summary['failed']} failed)"
+                            flash(msg, 'success')
+                            return redirect(url_for('settings'), code=303)
+                        except tmdb_api.TmdbApiError as exc:
+                            error = str(exc)
+            elif action == 'tmdb-discover':
+                creds = tmdb_api.get_credentials(app.config['TMDB_ENV_FILE'])
+                if not g.ready:
+                    error = 'Initialize the database before syncing from TMDB.'
+                elif not (creds['read_token'] or creds['api_key']):
+                    error = 'Add your TMDB API Read Access Token or API Key to .env first.'
+                else:
+                    try:
+                        from_year = int(request.form.get('from_year', '2018'))
+                        to_year = int(request.form.get('to_year', '2026'))
+                        min_votes = int(request.form.get('min_votes', '50'))
+                        raw_max = request.form.get('max_per_year', '').strip()
+                        max_per_year = int(raw_max) if raw_max else None
+                        if not (1870 <= from_year <= to_year <= 2030) or not (0 <= min_votes <= 100000):
+                            raise ValueError()
+                        if max_per_year is not None and not (1 <= max_per_year <= 10000):
+                            raise ValueError()
+                    except ValueError:
+                        error = 'Enter a valid year range (1870–2030), minimum votes (≥0), and optional per-year cap.'
+                    else:
+                        started = tmdb_api.JOB_MANAGER.start(
+                            str(app.config['DATABASE']),
+                            app.config['DATABASE'],
+                            tmdb_cache_dir(),
+                            creds,
+                            from_year=from_year,
+                            to_year=to_year,
+                            min_votes=min_votes,
+                            max_per_year=max_per_year,
+                            skip_cached=request.form.get('skip_cached') == 'yes',
+                            rebuild_similarity_fn=similarity.build if request.form.get('rebuild_similarity') == 'yes' else None,
+                        )
+                        flash('Started background TMDB year-by-year sync.' if started else 'A TMDB sync job is already running.',
+                              'success' if started else 'error')
+                        return redirect(url_for('settings'), code=303)
+            elif action == 'tmdb-discover-cancel':
+                stopped = tmdb_api.JOB_MANAGER.cancel(str(app.config['DATABASE']))
+                flash('Stopping TMDB sync after current batch…' if stopped else 'No TMDB sync job is currently running.', 'success')
+                return redirect(url_for('settings'), code=303)
             else:
                 error = 'Choose a valid settings action.'
 
         db_status = dict(ready=g.ready, exists=Path(app.config['DATABASE']).exists(), version=g.version, counts=None, report=None)
+        media_counts = {'with_media': 0, 'with_poster': 0, 'with_imdb': 0, 'with_trailer': 0, 'api_enriched': 0}
         if g.ready:
             with connected() as c:
                 db_status['counts'] = {
@@ -260,6 +360,19 @@ def create_app(config=None):
                     'actors': c.execute('SELECT COUNT(*) FROM people').fetchone()[0],
                     'roles': c.execute('SELECT COUNT(*) FROM cast_roles').fetchone()[0],
                     'genres': c.execute('SELECT COUNT(*) FROM catalog_genres').fetchone()[0],
+                }
+                media_row = c.execute('''SELECT COUNT(*) total,
+                    SUM(poster_path IS NOT NULL) posters,
+                    SUM(imdb_id IS NOT NULL) imdb,
+                    SUM(trailer_key IS NOT NULL) trailers,
+                    SUM(media_source='tmdb_api') api_enriched
+                    FROM film_media''').fetchone()
+                media_counts = {
+                    'with_media': media_row['total'] or 0,
+                    'with_poster': media_row['posters'] or 0,
+                    'with_imdb': media_row['imdb'] or 0,
+                    'with_trailer': media_row['trailers'] or 0,
+                    'api_enriched': media_row['api_enriched'] or 0,
                 }
                 row = c.execute("SELECT value FROM catalog_meta WHERE key='report'").fetchone()
                 if row:
@@ -273,8 +386,19 @@ def create_app(config=None):
         else:
             sim_status['updated_display'] = None
         sim_status['size_mb'] = round(sim_status['size_bytes'] / (1024 * 1024), 2) if sim_status['size_bytes'] else 0
+        tmdb_status = dict(
+            configured=tmdb_api.has_credentials(app.config['TMDB_ENV_FILE']),
+            cache=tmdb_api.cache_summary(tmdb_cache_dir()),
+            coverage=media_counts,
+            feeds=tmdb_api.FEEDS,
+            discover_job=tmdb_api.JOB_MANAGER.status(str(app.config['DATABASE'])),
+        )
         return render_template('settings.html', db_status=db_status, sim_status=sim_status,
-                               csrf_token=session['csrf'], error=error), 400 if error else 200
+                               tmdb_status=tmdb_status, csrf_token=session['csrf'], error=error), 400 if error else 200
+
+    @app.route('/api/settings/tmdb-sync-status')
+    def tmdb_sync_status():
+        return jsonify(tmdb_api.JOB_MANAGER.status(str(app.config['DATABASE'])))
 
     @app.route('/hidden-gems')
     def gems():return listing('gems')
@@ -321,6 +445,17 @@ def create_app(config=None):
         with connected() as c:
             movie=db.movie_detail(c,movie_id)
             if not movie:abort(404)
+        if movie_id > 0 and movie.get('media', {}).get('media_source') != 'tmdb_api':
+            creds = tmdb_api.get_credentials(app.config['TMDB_ENV_FILE'])
+            if creds['read_token'] or creds['api_key']:
+                try:
+                    with db.connection(app.config['DATABASE']) as wc:
+                        tmdb_api.enrich_movie(wc, tmdb_cache_dir(), movie_id, creds,
+                                              include_values=False, include_credits=False)
+                    with connected() as c:
+                        movie = db.movie_detail(c, movie_id) or movie
+                except (tmdb_api.TmdbApiError, sqlite3.Error) as exc:
+                    app.logger.warning('TMDB enrichment skipped for movie %s: %s', movie_id, exc)
         return render_template('detail.html',movie=movie)
 
     @app.route('/six-degrees')
@@ -394,6 +529,41 @@ def create_app(config=None):
     @click.confirmation_option(prompt='Back up and rebuild the movie catalog?')
     def rebuild_catalog(dataset):
         click.echo(json.dumps(run_ingestion(app.config['DATA_DIR'],dataset,db_path=app.config['DATABASE']),indent=2))
+
+    @app.cli.command('sync-tmdb')
+    @click.option('--enrich', type=int, default=0, help='Enrich up to N uncached movies with TMDB metadata.')
+    @click.option('--feed', type=click.Choice(tmdb_api.FEEDS), default=None, help='Import a TMDB movie feed.')
+    @click.option('--pages', type=int, default=1, help='Pages (1-5) to import from the chosen feed.')
+    @click.option('--from-year', type=int, default=None, help='Discover releases starting from this year (e.g. 2018).')
+    @click.option('--to-year', type=int, default=None, help='Discover releases up to this year (e.g. 2026).')
+    @click.option('--min-votes', type=int, default=50, help='Minimum TMDB vote count filter for discovery.')
+    @click.option('--max-per-year', type=int, default=None, help='Optional cap on discovered movies per year.')
+    @click.option('--no-skip-cached', is_flag=True, help='Re-fetch movies already in tmdb_api_cache.csv.')
+    @click.option('--rebuild-similarity', is_flag=True, help='Rebuild similarity index after sync.')
+    @click.option('--no-values', is_flag=True, help='Only cache display metadata without adding tmdb_api film_values.')
+    def sync_tmdb(enrich, feed, pages, from_year, to_year, min_votes, max_per_year, no_skip_cached, rebuild_similarity, no_values):
+        creds = tmdb_api.get_credentials(app.config['TMDB_ENV_FILE'])
+        if not (creds['read_token'] or creds['api_key']):
+            raise click.ClickException('Set TMDB_READ_TOKEN or TMDB_API_KEY in .env first.')
+        out = {}
+        if enrich > 0:
+            out['enrich'] = tmdb_api.batch_enrich(app.config['DATABASE'], tmdb_cache_dir(), creds,
+                                                  limit=enrich, include_values=not no_values)
+        if feed:
+            out['import'] = tmdb_api.import_feed(app.config['DATABASE'], tmdb_cache_dir(), creds,
+                                                 feed=feed, pages=pages)
+        if from_year is not None or to_year is not None:
+            fy = from_year if from_year is not None else to_year
+            ty = to_year if to_year is not None else from_year
+            out['discover'] = tmdb_api.discover_sync(
+                app.config['DATABASE'], tmdb_cache_dir(), creds,
+                from_year=fy, to_year=ty, min_votes=min_votes, max_per_year=max_per_year,
+                skip_cached=not no_skip_cached,
+                rebuild_similarity_fn=similarity.build if rebuild_similarity else None,
+            )
+        if not out:
+            raise click.ClickException('Pass --enrich N, --feed <feed>, or --from-year/--to-year.')
+        click.echo(json.dumps(out, indent=2))
 
     return app
 

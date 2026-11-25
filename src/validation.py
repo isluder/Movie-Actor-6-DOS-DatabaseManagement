@@ -1,5 +1,9 @@
 """Shared validation for HTML requests and JSON endpoints."""
 import math
+try:
+    from . import database as db
+except ImportError:
+    import database as db
 
 class ValidationError(ValueError):
     def __init__(self,errors):
@@ -45,10 +49,9 @@ def query(raw,page_type,c):
     errors={};f={}
     for key in ('title','actor','character'):
         f[key]=str(raw.get(key,'')).strip()[:300]
-    f['source']=raw.get('source','movies')
-    allowed=('both','movies','tmdb','demo','manual') if page_type=='degrees' else ('movies','tmdb','demo','manual')
+    f['source']=raw.get('source','both')
+    allowed=('both',*db.SOURCES)
     if f['source'] not in allowed:errors['source']='Choose an available data source.'
-    if page_type=='degrees' and 'source' not in raw:f['source']='both'
     f['page']=numeric(raw,'page',errors,True,1,1_000_000,1)
     f['actor_id']=numeric(raw,'actor_id',errors,True,-9223372036854775807)
     f['genre_id']=numeric(raw,'genre_id',errors,True,1)

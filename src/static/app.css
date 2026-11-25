@@ -913,3 +913,94 @@ body{
   .similar-submit { width: 100%; }
   .settings-meta { grid-template-columns: 1fr; }
 }
+
+/* Movie detail hero, poster, trailer, and TMDB attribution */
+.movie-hero {
+  display: grid;
+  grid-template-columns: 220px minmax(0, 1fr);
+  gap: 1.75rem;
+  align-items: start;
+}
+.movie-poster-col { width: 100%; }
+.movie-poster {
+  display: block;
+  width: 100%;
+  aspect-ratio: 2 / 3;
+  object-fit: cover;
+  border-radius: 12px;
+  border: 1px solid var(--border-color);
+  box-shadow: 0 12px 28px rgba(0, 0, 0, .28);
+  background: var(--bg-secondary);
+}
+[hidden] { display: none !important; }
+.movie-poster-fallback {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: .5rem;
+  width: 100%;
+  aspect-ratio: 2 / 3;
+  border-radius: 12px;
+  border: 1px dashed var(--border-color);
+  background: var(--bg-secondary);
+  color: var(--text-secondary);
+  text-align: center;
+  padding: 1rem;
+}
+.movie-poster-fallback span { font-size: 2.2rem; }
+.movie-hero-meta { display: flex; flex-wrap: wrap; gap: .45rem; align-items: center; margin-bottom: .5rem; }
+.movie-hero-body h1 { margin: .25rem 0 .45rem; font-size: clamp(1.7rem, 3vw, 2.35rem); line-height: 1.18; }
+.movie-tagline { font-style: italic; color: var(--accent-gold); margin-bottom: .75rem; font-size: 1rem; }
+.movie-overview { color: var(--text-primary); line-height: 1.7; max-width: 72ch; margin-bottom: 1.15rem; }
+.movie-hero-actions { display: flex; flex-wrap: wrap; gap: .65rem; align-items: center; }
+.trailer-details { margin-top: 1rem; }
+.trailer-details summary { cursor: pointer; font-weight: 600; color: var(--accent-gold); }
+.trailer-frame {
+  margin-top: .75rem;
+  position: relative;
+  width: 100%;
+  max-width: 680px;
+  aspect-ratio: 16 / 9;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid var(--border-color);
+  background: #000;
+}
+.trailer-frame iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
+.detail-genres { display: flex; flex-wrap: wrap; gap: .45rem; }
+.tmdb-attribution {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .6rem;
+  margin-top: 1.1rem;
+  padding-top: .85rem;
+  border-top: 1px solid var(--border-color);
+  font-size: .8rem;
+  color: var(--text-secondary);
+}
+.tmdb-badge { display: inline-flex; align-items: center; flex-shrink: 0; }
+.tmdb-footer-note { color: var(--text-secondary); }
+.settings-inline-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .75rem; }
+.discover-progress-box {
+  padding: .9rem 1rem;
+  border-radius: 10px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-secondary);
+}
+.discover-progress-top { display: flex; justify-content: space-between; align-items: baseline; gap: .75rem; margin-bottom: .5rem; }
+.discover-progress-top strong { font-size: .9rem; color: var(--text-primary); }
+.discover-progress-top span { font-variant-numeric: tabular-nums; font-weight: 700; color: var(--accent-gold); white-space: nowrap; }
+#tmdb-discover-progress {
+  width: 100%;
+  height: 12px;
+  accent-color: var(--accent-gold);
+  border-radius: 999px;
+}
+#tmdb-discover-counts { margin-top: .45rem; font-size: .8rem; }
+@media(max-width:760px) {
+  .movie-hero { grid-template-columns: 1fr; }
+  .movie-poster-col { max-width: 210px; }
+  .settings-inline-fields { grid-template-columns: 1fr; }
+}
