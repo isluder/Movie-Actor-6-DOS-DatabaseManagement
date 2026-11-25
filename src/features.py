@@ -35,6 +35,7 @@ ENDPOINT_FEATURES = {
     'knowledge_graph_search':'knowledge_graph', 'knowledge_graph_view':'knowledge_graph',
     'knowledge_graph_suggestions':'knowledge_graph',
     'sql_search': 'sql_search', 'manual_entry': 'manual_entry',
+    'manual_movie_suggestions': 'manual_entry', 'manual_movie_lookup': 'manual_entry',
     'connections_api': 'six_degrees',
     'expand_node_api': 'interactive_graph', 'actor_statistics_api': 'six_degrees',
 }

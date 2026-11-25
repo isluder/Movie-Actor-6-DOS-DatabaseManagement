@@ -243,7 +243,7 @@ with patch.object(Flask,'run',check):
             'six_degrees':['/six-degrees','/api/connections','/api/actor-statistics'],
             'interactive_graph':['/api/neighborhood','/api/expand-node'],
             'similar_movies':['/similar-movies','/api/similar-movies/suggestions','/api/similar-movies/recommend?movie_id=1'], 'sql_search':['/sql-search'],
-            'manual_entry':['/manual-entry'], 'settings':['/settings','/api/settings/tmdb-sync-status'], 'knowledge_graph':['/knowledge-graph',
+            'manual_entry':['/manual-entry','/api/manual-entry/suggestions','/api/manual-entry/movie?movie_id=1'], 'settings':['/settings','/api/settings/tmdb-sync-status'], 'knowledge_graph':['/knowledge-graph',
                 '/api/knowledge-graph/search','/api/knowledge-graph/view','/api/knowledge-graph/suggestions'],
         }
         config=Path(self.temp_case.name)/'all-page-switches.yaml'
@@ -1191,5 +1191,162 @@ with patch.object(Flask,'run',check):
         self.assertEqual(summary['updated'], 1)
         with db.connection(db_path) as c:
             self.assertTrue(c.execute("SELECT 1 FROM film_directors WHERE movie_id=888002 AND director_id=901 AND source='tmdb_api'").fetchone())
+
+    def test_manual_entry_lookup_full_media_edit_and_confirmed_delete(self):
+        # Title autocomplete and movie lookup APIs.
+        self.assertEqual(self.client.get('/api/manual-entry/suggestions?q=A').json['movies'], [])
+        suggestions = self.client.get('/api/manual-entry/suggestions?q=Apo').json['movies']
+        self.assertEqual(suggestions[0]['id'], 1)
+        self.assertEqual(suggestions[0]['title'], "Apostrophe's Movie")
+        self.assertIn('Drama', suggestions[0]['genres'])
+
+        lookup = self.client.get('/api/manual-entry/movie?movie_id=1')
+        self.assertEqual(lookup.status_code, 200)
+        movie = lookup.json['movie']
+        self.assertEqual(movie['title'], "Apostrophe's Movie")
+        self.assertEqual(movie['media']['overview'], 'A test plot summary.')
+        self.assertEqual(movie['media']['imdb_id'], 'tt0114709')
+        self.assertEqual(movie['media']['poster_path'], '/poster1.jpg')
+        self.assertEqual(movie['media']['release_date'], '1995-11-22')
+        self.assertEqual(movie['media']['runtime'], 81)
+        self.assertEqual(movie['media']['tagline'], 'To infinity')
+        self.assertEqual(movie['media']['homepage'], 'https://example.com')
+        self.assertEqual(movie['genre_ids'], [18])
+        self.assertGreaterEqual(len(movie['cast']), 2)
+        self.assertEqual(self.client.get('/api/manual-entry/movie?movie_id=999999').status_code, 404)
+        self.assertEqual(self.client.get('/api/manual-entry/movie?movie_id=abc').status_code, 400)
+
+        # Detail page links to edit in Manual Entry when enabled.
+        self.assertIn(b'/manual-entry?movie_id=1', self.client.get('/movie/1').data)
+        disabled_manual = self.feature_app({'manual_entry': False}).test_client()
+        self.assertNotIn(b'/manual-entry?movie_id=1', disabled_manual.get('/movie/1').data)
+
+        # GET /manual-entry?movie_id=1 pre-populates edit form with existing data.
+        prefilled = self.client.get('/manual-entry?movie_id=1')
+        self.assertEqual(prefilled.status_code, 200)
+        self.assertIn(b'value="edit"', prefilled.data)
+        self.assertIn(b'A test plot summary.', prefilled.data)
+        self.assertIn(b'tt0114709', prefilled.data)
+        self.assertIn(b'Loaded: Same Name', prefilled.data)
+
+        # Create a new movie with all media fields populated.
+        created = self.manual_post(
+            entry_mode='create',
+            title='Full Media Film',
+            budget='2500000',
+            revenue='7500000',
+            vote_average='8.7',
+            vote_count='420',
+            release_date='2025-07-04',
+            runtime='118',
+            imdb_id='tt1234567',
+            trailer_key='https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+            poster_path='/full_poster.jpg',
+            backdrop_path='/full_backdrop.png',
+            homepage='https://fullmedia.example.com',
+            tagline='Every field included',
+            overview='Complete synopsis for the newly added movie.',
+            genre_ids=['18'],
+            actor_id=['10'],
+            actor_name=[''],
+            role=['Star'],
+            director_id=[''],
+            director_name=['Manual Director'],
+        )
+        self.assertEqual(created.status_code, 303)
+        created_html = self.client.get(created.location).data
+        self.assertIn(b'Full Media Film', created_html)
+        self.assertIn(b'Every field included', created_html)
+        self.assertIn(b'Complete synopsis for the newly added movie.', created_html)
+        self.assertIn(b'https://www.youtube.com/watch?v=dQw4w9WgXcQ', created_html)
+        self.assertIn(b'https://www.imdb.com/title/tt1234567/', created_html)
+        self.assertIn(b'https://fullmedia.example.com', created_html)
+        self.assertIn(b'/full_poster.jpg', created_html)
+
+        with db.connection(self.path) as c:
+            new_mid = c.execute("SELECT id FROM films WHERE title='Full Media Film'").fetchone()[0]
+            media = dict(c.execute('SELECT * FROM film_media WHERE movie_id=?', (new_mid,)).fetchone())
+            self.assertEqual(media['backdrop_path'], '/full_backdrop.png')
+            self.assertEqual(media['trailer_key'], 'dQw4w9WgXcQ')
+            self.assertEqual(media['runtime'], 118)
+
+        # Invalid media fields are rejected cleanly.
+        for bad in [
+            dict(title='Bad Media', release_date='2024-02-30'),
+            dict(title='Bad Media', imdb_id='12345'),
+            dict(title='Bad Media', homepage='javascript:alert(1)'),
+            dict(title='Bad Media', poster_path='invalid-path.txt'),
+            dict(title='Bad Media', trailer_key='bad key!'),
+            dict(title='Bad Media', runtime='-5'),
+        ]:
+            with self.subTest(bad=bad):
+                self.assertEqual(self.manual_post(**bad).status_code, 400)
+
+        # Edit an existing movie (Movie #1): update title, numbers, media (clearing tagline), genres, cast, directors.
+        edited = self.manual_post(
+            entry_mode='edit',
+            movie_id='1',
+            title='Edited First Movie',
+            budget='15000000',
+            revenue='45000000',
+            vote_average='9.1',
+            vote_count='350',
+            release_date='1996-01-02',
+            runtime='95',
+            imdb_id='tt0114710',
+            trailer_key='abcDEF12345',
+            poster_path='/edited1.webp',
+            backdrop_path='/edited_bg1.jpg',
+            homepage='https://edited.example.com',
+            tagline='',
+            overview='Edited plot summary.',
+            genre_ids=[],
+            actor_id=['12'],
+            actor_name=[''],
+            role=['Replacement Lead'],
+            director_id=[''],
+            director_name=['Edited Director'],
+        )
+        self.assertEqual(edited.status_code, 303)
+        self.assertEqual(edited.location, '/movie/1')
+        edited_html = self.client.get('/movie/1').data
+        self.assertIn(b'Edited First Movie', edited_html)
+        self.assertIn(b'Edited plot summary.', edited_html)
+        self.assertIn(b'Replacement Lead', edited_html)
+        self.assertIn(b'Edited Director', edited_html)
+        self.assertNotIn(b'To infinity', edited_html)
+        self.assertNotIn(b'Hero', edited_html)
+        with db.connection(self.path) as c:
+            self.assertEqual(c.execute('SELECT title FROM films WHERE id=1').fetchone()[0], 'Edited First Movie')
+            self.assertEqual(c.execute('SELECT COUNT(*) FROM film_genres WHERE movie_id=1').fetchone()[0], 0)
+            self.assertEqual(c.execute('SELECT actor_id FROM cast_roles WHERE movie_id=1').fetchone()[0], 12)
+            self.assertIsNone(c.execute('SELECT tagline FROM film_media WHERE movie_id=1').fetchone()[0])
+            self.assertFalse(c.execute('PRAGMA foreign_key_check').fetchall())
+        # Combined search uses the edited manual values.
+        search_html = self.client.get('/movie-search?title=Edited+First+Movie').data
+        self.assertIn(b'$15,000,000', search_html)
+        self.assertIn(b'9.1', search_html)
+
+        # Delete requires exact confirmation phrase "Yes, I want to remove."
+        for bad_phrase in ['', 'yes', 'Yes, I want to remove', 'Yes, I want to remove!']:
+            resp = self.manual_post(action='delete', movie_id=str(new_mid), confirm_delete=bad_phrase)
+            self.assertEqual(resp.status_code, 400)
+            with db.connection(self.path) as c:
+                self.assertTrue(c.execute('SELECT 1 FROM films WHERE id=?', (new_mid,)).fetchone())
+
+        self.assertEqual(self.manual_post(action='delete', movie_id='999999', confirm_delete='Yes, I want to remove.').status_code, 400)
+
+        with db.connection(self.path) as c:
+            before_del = db.version(c)
+        deleted = self.manual_post(action='delete', movie_id=str(new_mid), confirm_delete='Yes, I want to remove.')
+        self.assertEqual(deleted.status_code, 303)
+        self.assertEqual(deleted.location, '/manual-entry')
+        self.assertIn(b'Removed &#34;Full Media Film&#34;', self.client.get('/manual-entry').data)
+        with db.connection(self.path) as c:
+            self.assertNotEqual(db.version(c), before_del)
+            for tbl, col in [('films', 'id'), ('film_values', 'movie_id'), ('film_media', 'movie_id'),
+                             ('film_genres', 'movie_id'), ('cast_roles', 'movie_id'), ('film_directors', 'movie_id')]:
+                self.assertFalse(c.execute(f'SELECT 1 FROM {tbl} WHERE {col}=?', (new_mid,)).fetchone())
+            self.assertFalse(c.execute('PRAGMA foreign_key_check').fetchall())
 
 if __name__=='__main__':unittest.main()

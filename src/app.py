@@ -11,6 +11,7 @@ from urllib.parse import urlencode
 
 import click
 from flask import Flask, abort, g, session, jsonify, redirect, render_template, request, url_for, has_request_context, flash
+from werkzeug.datastructures import MultiDict
 try:
     from . import database as db, graph, validation as valid, features, dashboard, sql_search as sql_tools, similarity, catalog_graph, tmdb_api
     from .ingest_data import run_ingestion, DATA_DIR
@@ -511,27 +512,143 @@ def create_app(config=None):
             schema = db.dictionaries(c.execute("SELECT name,sql FROM sqlite_master WHERE type='table' ORDER BY name"))
         return render_template('sql_search.html', sql=sql, result=result, error=error, schema=schema, examples=sql_tools.EXAMPLES), 400 if error else 200
 
+    @app.route('/api/manual-entry/suggestions')
+    def manual_movie_suggestions():
+        with connected() as c:
+            return jsonify(movies=db.manual_movie_suggestions(c, request.args.get('q', '')), catalog_version=g.version)
+
+    @app.route('/api/manual-entry/movie')
+    def manual_movie_lookup():
+        errors = {}
+        movie_id = valid.numeric(request.args, 'movie_id', errors, True, -9223372036854775807)
+        if errors or movie_id is None:
+            raise valid.ValidationError(errors or {'movie_id': 'Enter a valid movie ID.'})
+        with connected() as c:
+            payload = db.manual_movie_payload(c, movie_id)
+            if not payload:
+                return jsonify(errors={'movie_id': f'Movie #{movie_id} was not found in the catalog.'}), 404
+            version = db.version(c)
+        return jsonify(movie=payload, catalog_version=version)
+
     @app.route('/manual-entry', methods=['GET', 'POST'])
     def manual_entry():
         errors = {}
         session.setdefault('csrf', secrets.token_hex(32))
+        entry_mode = 'create'
+        delete_open = False
+        loaded_movie = None
+        values = MultiDict()
+        cast_rows = [('', '', '', '')]
+        director_rows = [('', '', '')]
+
+        def populate_from_payload(payload):
+            nonlocal entry_mode, loaded_movie, values, cast_rows, director_rows
+            entry_mode = 'edit'
+            loaded_movie = payload
+            items = [
+                ('entry_mode', 'edit'),
+                ('movie_id', str(payload['id'])),
+                ('title', payload['title'] or ''),
+            ]
+            for key in ('budget', 'revenue', 'vote_average', 'vote_count'):
+                if payload.get(key) is not None:
+                    items.append((key, str(payload[key])))
+            media = payload.get('media') or {}
+            for key in db.MEDIA_FIELDS:
+                if media.get(key) is not None:
+                    items.append((key, str(media[key])))
+            for gid in payload.get('genre_ids') or []:
+                items.append(('genre_ids', str(gid)))
+            values = MultiDict(items)
+            cast_rows = [
+                (str(row['actor_id']), '', row['role'] or '', row['actor_name'] or '')
+                for row in (payload.get('cast') or [])
+            ] or [('', '', '', '')]
+            director_rows = [
+                (str(row['director_id']), '', row['director_name'] or '')
+                for row in (payload.get('directors') or [])
+            ] or [('', '', '')]
+
         if request.method == 'POST':
             if not hmac.compare_digest(session['csrf'].encode(), request.form.get('csrf_token', '').encode()):
                 abort(400, description='The form expired. Refresh the page and try again.')
-            try:
-                with connected() as c:
-                    c.execute('BEGIN IMMEDIATE')
-                    entry = valid.manual_entry(request.form, c)
-                    mid = db.add_manual_entry(c, entry)
-                if flags['movie_details']:return redirect(url_for('movie_detail', movie_id=mid), code=303)
-                flash(f'Movie #{mid} saved successfully.','success')
-                return redirect(url_for('manual_entry'),code=303)
-            except valid.ValidationError as exc:errors = exc.errors
-        with connected() as c:genre_list = db.genres(c)
-        cast_rows = list(zip(request.form.getlist('actor_id'), request.form.getlist('actor_name'), request.form.getlist('role'))) or [('', '', '')]
-        director_rows = list(zip(request.form.getlist('director_id'), request.form.getlist('director_name'))) or [('', '')]
-        return render_template('manual_entry.html', values=request.form, errors=errors, genres=genre_list,
-                               cast_rows=cast_rows, director_rows=director_rows, csrf_token=session['csrf']), 400 if errors else 200
+            action = request.form.get('action', 'save')
+            if action == 'delete':
+                delete_open = True
+                try:
+                    with connected() as c:
+                        c.execute('BEGIN IMMEDIATE')
+                        mid = valid.manual_delete(request.form, c)
+                        removed = db.delete_movie(c, mid)
+                    flash(f'Removed "{removed["title"]}" (Movie #{removed["id"]}) from the database.', 'success')
+                    return redirect(url_for('manual_entry'), code=303)
+                except valid.ValidationError as exc:
+                    errors = exc.errors
+                    with connected() as c:
+                        mid = valid.numeric(request.form, 'movie_id', {}, True, -9223372036854775807)
+                        if mid is not None:
+                            payload = db.manual_movie_payload(c, mid)
+                            if payload:
+                                populate_from_payload(payload)
+                            else:
+                                values = MultiDict([('movie_id', request.form.get('movie_id', ''))])
+            else:
+                try:
+                    with connected() as c:
+                        c.execute('BEGIN IMMEDIATE')
+                        entry = valid.manual_entry(request.form, c)
+                        if entry['entry_mode'] == 'edit':
+                            mid = db.save_manual_edit(c, entry)
+                        else:
+                            mid = db.add_manual_entry(c, entry)
+                    if flags['movie_details']:
+                        return redirect(url_for('movie_detail', movie_id=mid), code=303)
+                    flash(f'Movie #{mid} saved successfully.', 'success')
+                    return redirect(url_for('manual_entry'), code=303)
+                except valid.ValidationError as exc:
+                    errors = exc.errors
+                    values = request.form
+                    entry_mode = 'edit' if request.form.get('entry_mode') == 'edit' else 'create'
+                    with connected() as c:
+                        names = db.person_names(c, request.form.getlist('actor_id') + request.form.getlist('director_id'))
+                        if entry_mode == 'edit':
+                            mid = valid.numeric(request.form, 'movie_id', {}, True, -9223372036854775807)
+                            if mid is not None:
+                                loaded_movie = db.manual_movie_payload(c, mid)
+                    cast_rows = [
+                        (aid, aname, role, names.get(int(aid), '') if aid.strip().lstrip('-').isdigit() else '')
+                        for aid, aname, role in zip(request.form.getlist('actor_id'), request.form.getlist('actor_name'), request.form.getlist('role'))
+                    ] or [('', '', '', '')]
+                    director_rows = [
+                        (did, dname, names.get(int(did), '') if did.strip().lstrip('-').isdigit() else '')
+                        for did, dname in zip(request.form.getlist('director_id'), request.form.getlist('director_name'))
+                    ] or [('', '', '')]
+        elif 'movie_id' in request.args and request.args.get('movie_id', '').strip():
+            with connected() as c:
+                mid = valid.numeric(request.args, 'movie_id', errors, True, -9223372036854775807)
+                if mid is not None:
+                    payload = db.manual_movie_payload(c, mid)
+                    if payload:
+                        populate_from_payload(payload)
+                    else:
+                        errors['movie_id'] = f'Movie #{mid} was not found in the catalog.'
+                        values = MultiDict([('movie_id', request.args.get('movie_id', '').strip())])
+
+        with connected() as c:
+            genre_list = db.genres(c)
+        return render_template(
+            'manual_entry.html',
+            values=values,
+            errors=errors,
+            genres=genre_list,
+            cast_rows=cast_rows,
+            director_rows=director_rows,
+            entry_mode=entry_mode,
+            loaded_movie=loaded_movie,
+            delete_open=delete_open,
+            confirm_delete_value=request.form.get('confirm_delete', '') if request.method == 'POST' else '',
+            csrf_token=session['csrf'],
+        ), 400 if errors else 200
 
     @app.route('/movie/<int(signed=True):movie_id>')
     def movie_detail(movie_id):

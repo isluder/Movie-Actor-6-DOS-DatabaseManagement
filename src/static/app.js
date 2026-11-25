@@ -437,3 +437,368 @@ if (similarWorkbench) {
 
   updateReadouts();
 }
+
+const manualForm = document.getElementById('manual-entry-form');
+if (manualForm) {
+  const movieIdInput = document.getElementById('movie_id');
+  const titleInput = document.getElementById('title');
+  const entryModeInput = document.getElementById('entry_mode');
+  const loadIdButton = document.getElementById('manual-load-id');
+  const resetButton = document.getElementById('manual-reset-entry');
+  const editBanner = document.getElementById('manual-edit-banner');
+  const editBannerText = document.getElementById('manual-edit-banner-text');
+  const lookupStatus = document.getElementById('manual-lookup-status');
+  const saveButton = document.getElementById('manual-save-btn');
+  const suggestionsList = document.getElementById('manual-movie-suggestions');
+  const deleteMovieIdInput = document.getElementById('delete_movie_id');
+  const deleteTrigger = document.getElementById('manual-delete-trigger');
+  const deleteHint = document.getElementById('manual-delete-hint');
+  const deleteConfirmBox = document.getElementById('manual-delete-confirm-box');
+  const deleteTargetLabel = document.getElementById('manual-delete-target-label');
+  const confirmDeleteInput = document.getElementById('confirm_delete');
+  const confirmDeleteBtn = document.getElementById('manual-delete-confirm');
+  const cancelDeleteBtn = document.getElementById('manual-delete-cancel');
+
+  const CONFIRM_PHRASE = 'Yes, I want to remove.';
+  const SCALAR_FIELDS = ['budget', 'revenue', 'vote_average', 'vote_count'];
+  const MEDIA_FIELDS = ['overview', 'tagline', 'release_date', 'runtime', 'imdb_id', 'poster_path', 'backdrop_path', 'homepage', 'trailer_key'];
+
+  let formDirty = false;
+  let idTimer, idController;
+  let acTimer, acController, acSequence = 0, acActiveIndex = -1, acItems = [];
+
+  const syncDeleteState = (titleLabel = '') => {
+    const rawId = (movieIdInput?.value || '').trim();
+    const isValidId = /^-?\d+$/.test(rawId);
+    if (deleteMovieIdInput) deleteMovieIdInput.value = rawId;
+    if (deleteTrigger) deleteTrigger.disabled = !isValidId;
+    if (deleteHint) {
+      deleteHint.textContent = isValidId
+        ? `Ready to remove Movie #${rawId}.`
+        : 'Load or enter an existing movie ID above to enable deletion.';
+    }
+    if (deleteTargetLabel) {
+      if (isValidId && titleLabel) {
+        deleteTargetLabel.textContent = `${titleLabel} (Movie #${rawId})`;
+      } else if (isValidId) {
+        deleteTargetLabel.textContent = `Movie #${rawId}`;
+      } else {
+        deleteTargetLabel.textContent = 'this movie';
+      }
+    }
+    if (!isValidId && deleteConfirmBox) {
+      deleteConfirmBox.hidden = true;
+    }
+  };
+
+  const syncConfirmButton = () => {
+    if (!confirmDeleteBtn || !confirmDeleteInput) return;
+    confirmDeleteBtn.disabled = confirmDeleteInput.value.trim() !== CONFIRM_PHRASE;
+  };
+
+  const closeSuggestions = () => {
+    if (!suggestionsList) return;
+    suggestionsList.replaceChildren();
+    suggestionsList.hidden = true;
+    acActiveIndex = -1;
+    acItems = [];
+    titleInput?.setAttribute('aria-expanded', 'false');
+    titleInput?.removeAttribute('aria-activedescendant');
+  };
+
+  const setCastRows = rows => {
+    const container = document.getElementById('manual-cast-rows');
+    const template = document.getElementById('manual-cast-template');
+    if (!container || !template) return;
+    container.replaceChildren();
+    const list = rows && rows.length ? rows : [{actor_id: '', actor_name: '', role: ''}];
+    for (const item of list) {
+      const fragment = template.content.cloneNode(true);
+      const row = fragment.querySelector('.manual-cast-row');
+      row.querySelector('[name="actor_id"]').value = item.actor_id != null && item.actor_id !== '' ? String(item.actor_id) : '';
+      row.querySelector('[name="actor_name"]').value = '';
+      row.querySelector('[name="role"]').value = item.role || '';
+      const label = row.querySelector('[data-person-name]');
+      if (label) {
+        if (item.actor_name) {
+          label.textContent = `Loaded: ${item.actor_name}`;
+          label.hidden = false;
+        } else {
+          label.textContent = '';
+          label.hidden = true;
+        }
+      }
+      container.append(fragment);
+    }
+  };
+
+  const setDirectorRows = rows => {
+    const container = document.getElementById('manual-director-rows');
+    const template = document.getElementById('manual-director-template');
+    if (!container || !template) return;
+    container.replaceChildren();
+    const list = rows && rows.length ? rows : [{director_id: '', director_name: ''}];
+    for (const item of list) {
+      const fragment = template.content.cloneNode(true);
+      const row = fragment.querySelector('.manual-director-row');
+      row.querySelector('[name="director_id"]').value = item.director_id != null && item.director_id !== '' ? String(item.director_id) : '';
+      row.querySelector('[name="director_name"]').value = '';
+      const label = row.querySelector('[data-person-name]');
+      if (label) {
+        if (item.director_name) {
+          label.textContent = `Loaded: ${item.director_name}`;
+          label.hidden = false;
+        } else {
+          label.textContent = '';
+          label.hidden = true;
+        }
+      }
+      container.append(fragment);
+    }
+  };
+
+  const populateMovie = movie => {
+    entryModeInput.value = 'edit';
+    movieIdInput.value = String(movie.id);
+    titleInput.value = movie.title || '';
+    for (const key of SCALAR_FIELDS) {
+      const el = document.getElementById(key);
+      if (el) el.value = movie[key] != null ? String(movie[key]) : '';
+    }
+    const media = movie.media || {};
+    for (const key of MEDIA_FIELDS) {
+      const el = document.getElementById(key);
+      if (el) el.value = media[key] != null ? String(media[key]) : '';
+    }
+    const selectedGenres = new Set((movie.genre_ids || []).map(String));
+    for (const cb of manualForm.querySelectorAll('input[name="genre_ids"]')) {
+      cb.checked = selectedGenres.has(cb.value);
+    }
+    setCastRows(movie.cast || []);
+    setDirectorRows(movie.directors || []);
+
+    if (editBanner) editBanner.hidden = false;
+    if (editBannerText) {
+      const src = movie.sources && movie.sources.length ? ` (Sources: ${movie.sources.join(', ')})` : '';
+      editBannerText.textContent = `Movie #${movie.id} · ${movie.title}${src}`;
+    }
+    if (saveButton) saveButton.textContent = 'Save changes';
+    if (lookupStatus) lookupStatus.textContent = `Populated all fields for Movie #${movie.id} (${movie.title}). Edit any fields and click Save changes.`;
+    formDirty = false;
+    closeSuggestions();
+    syncDeleteState(movie.title || '');
+  };
+
+  const resetToNewEntry = () => {
+    entryModeInput.value = 'create';
+    movieIdInput.value = '';
+    titleInput.value = '';
+    for (const key of [...SCALAR_FIELDS, ...MEDIA_FIELDS]) {
+      const el = document.getElementById(key);
+      if (el) el.value = '';
+    }
+    for (const cb of manualForm.querySelectorAll('input[name="genre_ids"]')) {
+      cb.checked = false;
+    }
+    setCastRows([]);
+    setDirectorRows([]);
+    if (editBanner) editBanner.hidden = true;
+    if (editBannerText) editBannerText.textContent = '';
+    if (saveButton) saveButton.textContent = 'Save entry';
+    if (lookupStatus) lookupStatus.textContent = 'Leave unknown numbers blank. Type an existing movie ID or choose a title from autocomplete to populate all properties for editing.';
+    formDirty = false;
+    closeSuggestions();
+    syncDeleteState('');
+  };
+
+  const fetchAndPopulateById = async (rawId, {onlyIfEmpty = false} = {}) => {
+    const trimmed = String(rawId || '').trim();
+    if (!/^-?\d+$/.test(trimmed)) {
+      if (!onlyIfEmpty && lookupStatus) {
+        lookupStatus.textContent = 'Enter a valid numeric movie ID to load.';
+      }
+      return;
+    }
+    idController?.abort();
+    idController = new AbortController();
+    try {
+      const response = await fetch('/api/manual-entry/movie?' + new URLSearchParams({movie_id: trimmed}), {signal: idController.signal});
+      const data = await response.json();
+      if (!response.ok) {
+        if (!onlyIfEmpty && lookupStatus) {
+          lookupStatus.textContent = Object.values(data.errors || {}).join(' ') || `Movie #${trimmed} was not found.`;
+        }
+        return;
+      }
+      if (onlyIfEmpty && formDirty) {
+        if (lookupStatus) {
+          lookupStatus.textContent = `Found Movie #${data.movie.id} (${data.movie.title}). Click Load to populate its fields.`;
+        }
+        return;
+      }
+      populateMovie(data.movie);
+    } catch (error) {
+      if (error.name !== 'AbortError' && !onlyIfEmpty && lookupStatus) {
+        lookupStatus.textContent = 'Could not load movie details. Try again.';
+      }
+    }
+  };
+
+  manualForm.addEventListener('input', event => {
+    if (event.target !== movieIdInput) formDirty = true;
+  });
+  manualForm.addEventListener('change', event => {
+    if (event.target !== movieIdInput) formDirty = true;
+  });
+
+  if (movieIdInput) {
+    movieIdInput.addEventListener('input', () => {
+      syncDeleteState('');
+      clearTimeout(idTimer);
+      const val = movieIdInput.value.trim();
+      if (!val) {
+        if (entryModeInput.value === 'edit') {
+          entryModeInput.value = 'create';
+          if (editBanner) editBanner.hidden = true;
+          if (saveButton) saveButton.textContent = 'Save entry';
+        }
+        return;
+      }
+      if (/^-?\d+$/.test(val)) {
+        idTimer = setTimeout(() => fetchAndPopulateById(val, {onlyIfEmpty: true}), 300);
+      }
+    });
+    movieIdInput.addEventListener('keydown', event => {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        clearTimeout(idTimer);
+        fetchAndPopulateById(movieIdInput.value, {onlyIfEmpty: false});
+      }
+    });
+  }
+
+  loadIdButton?.addEventListener('click', () => {
+    clearTimeout(idTimer);
+    fetchAndPopulateById(movieIdInput?.value, {onlyIfEmpty: false});
+  });
+
+  resetButton?.addEventListener('click', resetToNewEntry);
+
+  if (titleInput && suggestionsList) {
+    const picker = titleInput.closest('.movie-picker');
+    const setActiveOption = nextIndex => {
+      const buttons = suggestionsList.querySelectorAll('[role="option"]');
+      if (!buttons.length) return;
+      acActiveIndex = (nextIndex + buttons.length) % buttons.length;
+      buttons.forEach((button, index) => {
+        const active = index === acActiveIndex;
+        button.setAttribute('aria-selected', active ? 'true' : 'false');
+        if (active) {
+          titleInput.setAttribute('aria-activedescendant', button.id);
+          button.scrollIntoView({block: 'nearest'});
+        }
+      });
+    };
+
+    titleInput.addEventListener('input', () => {
+      clearTimeout(acTimer);
+      acController?.abort();
+      const seq = ++acSequence;
+      const value = titleInput.value.trim();
+      if (value.length < 2) {
+        closeSuggestions();
+        return;
+      }
+      acTimer = setTimeout(async () => {
+        acController = new AbortController();
+        try {
+          const response = await fetch('/api/manual-entry/suggestions?' + new URLSearchParams({q: value}), {signal: acController.signal});
+          if (!response.ok) return;
+          const data = await response.json();
+          if (seq !== acSequence) return;
+          acItems = data.movies || [];
+          suggestionsList.replaceChildren();
+          acActiveIndex = -1;
+          titleInput.removeAttribute('aria-activedescendant');
+          if (!acItems.length) {
+            closeSuggestions();
+            return;
+          }
+          acItems.forEach((movie, index) => {
+            const option = document.createElement('button');
+            option.type = 'button';
+            option.className = 'autocomplete-option';
+            option.id = `${suggestionsList.id}-option-${index}`;
+            option.setAttribute('role', 'option');
+            option.setAttribute('aria-selected', 'false');
+
+            const main = document.createElement('span');
+            main.className = 'autocomplete-option-main';
+            const titleEl = document.createElement('span');
+            titleEl.className = 'autocomplete-option-title';
+            titleEl.textContent = movie.title;
+            main.append(titleEl);
+            const subParts = [];
+            if (movie.release_date) subParts.push(movie.release_date.slice(0, 4));
+            if (movie.genres && movie.genres.length) subParts.push(movie.genres.join(' · '));
+            if (subParts.length) {
+              const metaSub = document.createElement('span');
+              metaSub.className = 'autocomplete-option-genres';
+              metaSub.textContent = subParts.join(' · ');
+              main.append(metaSub);
+            }
+            const idEl = document.createElement('span');
+            idEl.className = 'autocomplete-option-id';
+            idEl.textContent = `Movie #${movie.id}`;
+
+            option.append(main, idEl);
+            option.addEventListener('mousedown', event => event.preventDefault());
+            option.addEventListener('click', () => fetchAndPopulateById(movie.id, {onlyIfEmpty: false}));
+            suggestionsList.append(option);
+          });
+          suggestionsList.hidden = false;
+          titleInput.setAttribute('aria-expanded', 'true');
+        } catch (error) {
+          if (error.name !== 'AbortError') closeSuggestions();
+        }
+      }, 180);
+    });
+
+    titleInput.addEventListener('keydown', event => {
+      if (suggestionsList.hidden || !acItems.length) return;
+      if (event.key === 'ArrowDown') {
+        event.preventDefault();
+        setActiveOption(acActiveIndex + 1);
+      } else if (event.key === 'ArrowUp') {
+        event.preventDefault();
+        setActiveOption(acActiveIndex <= 0 ? acItems.length - 1 : acActiveIndex - 1);
+      } else if (event.key === 'Enter' && acActiveIndex >= 0 && acItems[acActiveIndex]) {
+        event.preventDefault();
+        fetchAndPopulateById(acItems[acActiveIndex].id, {onlyIfEmpty: false});
+      } else if (event.key === 'Escape') {
+        closeSuggestions();
+      }
+    });
+
+    document.addEventListener('click', event => {
+      if (picker && !picker.contains(event.target)) closeSuggestions();
+    });
+  }
+
+  if (deleteTrigger && deleteConfirmBox) {
+    deleteTrigger.addEventListener('click', () => {
+      syncDeleteState(titleInput?.value.trim() || '');
+      deleteConfirmBox.hidden = false;
+      syncConfirmButton();
+      confirmDeleteInput?.focus();
+    });
+  }
+  cancelDeleteBtn?.addEventListener('click', () => {
+    if (deleteConfirmBox) deleteConfirmBox.hidden = true;
+    if (confirmDeleteInput) confirmDeleteInput.value = '';
+    syncConfirmButton();
+  });
+  confirmDeleteInput?.addEventListener('input', syncConfirmButton);
+  syncConfirmButton();
+  syncDeleteState(titleInput?.value.trim() || '');
+}

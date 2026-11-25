@@ -41,6 +41,7 @@
 
     <div class="movie-hero-actions">
       {% if features.similar_movies %}<a class="btn btn-primary" href="{{ url_for('similar_movies', movie_id=movie.id) }}">Find similar movies →</a>{% endif %}
+      {% if features.manual_entry %}<a class="btn btn-secondary" href="{{ url_for('manual_entry', movie_id=movie.id) }}">Edit entry</a>{% endif %}
       {% if media.trailer_key %}<a class="btn btn-secondary" href="https://www.youtube.com/watch?v={{ media.trailer_key }}" target="_blank" rel="noopener">Watch trailer on YouTube ↗</a>{% endif %}
       {% if media.imdb_id %}<a class="btn btn-secondary" href="https://www.imdb.com/title/{{ media.imdb_id }}/" target="_blank" rel="noopener">View on IMDb ↗</a>{% endif %}
       {% if media.homepage %}<a class="btn btn-secondary" href="{{ media.homepage }}" target="_blank" rel="noopener">Official website ↗</a>{% endif %}

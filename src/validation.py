@@ -1,5 +1,8 @@
 """Shared validation for HTML requests and JSON endpoints."""
+from datetime import datetime
 import math
+import re
+from urllib.parse import urlparse
 try:
     from . import database as db
 except ImportError:
@@ -89,22 +92,104 @@ def query(raw,page_type,c):
     return f
 
 
+def _clean_image_path(raw, key, errors):
+    val = str(raw.get(key, '') or '').strip()
+    if not val:
+        return None
+    tmdb_prefix = re.match(r'^https?://image\.tmdb\.org/t/p/[^/]+(/[^\s]+)$', val, re.IGNORECASE)
+    if tmdb_prefix:
+        val = tmdb_prefix.group(1)
+    if not re.fullmatch(r'/[A-Za-z0-9_.-]+\.(?:jpg|jpeg|png|webp)', val, re.IGNORECASE) or len(val) > 300:
+        errors[key] = 'Enter a TMDB image path like /poster.jpg (jpg, jpeg, png, or webp).'
+        return None
+    return val
+
+
+def _clean_trailer_key(raw, errors):
+    val = str(raw.get('trailer_key', '') or '').strip()
+    if not val:
+        return None
+    if val.startswith(('http://', 'https://')):
+        parsed = urlparse(val)
+        host = (parsed.netloc or '').lower()
+        if 'youtu.be' in host:
+            val = parsed.path.lstrip('/').split('/')[0]
+        elif 'youtube.com' in host:
+            if parsed.path.startswith('/embed/'):
+                val = parsed.path.split('/embed/', 1)[1].split('/')[0]
+            else:
+                from urllib.parse import parse_qs
+                val = (parse_qs(parsed.query).get('v') or [''])[0]
+    if not re.fullmatch(r'[A-Za-z0-9_-]{6,20}', val):
+        errors['trailer_key'] = 'Enter a YouTube video key (6–20 characters, e.g. dQw4w9WgXcQ).'
+        return None
+    return val
+
+
 def manual_entry(raw, c):
-    """Validate a movie and its optional cast/genres before any writes occur."""
+    """Validate a movie and its optional media, cast, directors, and genres before any writes occur."""
     errors = {}
+    mode = str(raw.get('entry_mode', 'create') or 'create').strip()
+    if mode not in ('create', 'edit'):
+        errors['entry_mode'] = 'Choose create or edit mode.'
     title = str(raw.get('title', '')).strip()
     if not 1 <= len(title) <= 300:
         errors['title'] = 'Enter a movie title of 1–300 characters.'
     movie_id = numeric(raw, 'movie_id', errors, True, -9223372036854775807)
-    if movie_id is not None:
+    if mode == 'edit':
+        if movie_id is None:
+            if 'movie_id' not in errors:
+                errors['movie_id'] = 'Enter or load an existing movie ID to save edits.'
+        elif not c.execute('SELECT 1 FROM films WHERE id=?', (movie_id,)).fetchone():
+            errors['movie_id'] = 'Choose an existing movie ID to edit.'
+    elif movie_id is not None:
         if not c.execute('SELECT 1 FROM films WHERE id=?', (movie_id,)).fetchone():
             errors['movie_id'] = 'Choose an existing movie ID, or leave this blank to create a movie.'
         elif c.execute("SELECT 1 FROM film_values WHERE movie_id=? AND source='manual'", (movie_id,)).fetchone():
-            errors['movie_id'] = 'This movie already has a manual entry.'
+            errors['movie_id'] = 'This movie already has a manual entry. Load it to edit.'
     values = {'title': title}
     for key in ('budget', 'revenue', 'vote_count'):
         values[key] = numeric(raw, key, errors, True)
     values['vote_average'] = numeric(raw, 'vote_average', errors, maximum=10)
+
+    overview = str(raw.get('overview', '') or '').strip()
+    if len(overview) > 5000:
+        errors['overview'] = 'Enter a plot overview of at most 5,000 characters.'
+    tagline = str(raw.get('tagline', '') or '').strip()
+    if len(tagline) > 500:
+        errors['tagline'] = 'Enter a tagline of at most 500 characters.'
+    release_date = str(raw.get('release_date', '') or '').strip()
+    if release_date:
+        try:
+            if not re.fullmatch(r'\d{4}-\d{2}-\d{2}', release_date):
+                raise ValueError()
+            datetime.strptime(release_date, '%Y-%m-%d')
+        except ValueError:
+            errors['release_date'] = 'Enter a valid release date in YYYY-MM-DD format.'
+    runtime = numeric(raw, 'runtime', errors, True, 0, 10000)
+    imdb_id = str(raw.get('imdb_id', '') or '').strip()
+    if imdb_id and not re.fullmatch(r'tt\d{5,12}', imdb_id):
+        errors['imdb_id'] = 'Enter a valid IMDb ID like tt0114709.'
+    poster_path = _clean_image_path(raw, 'poster_path', errors)
+    backdrop_path = _clean_image_path(raw, 'backdrop_path', errors)
+    homepage = str(raw.get('homepage', '') or '').strip()
+    if homepage:
+        parsed = urlparse(homepage)
+        if len(homepage) > 500 or any(ch.isspace() for ch in homepage) or parsed.scheme not in ('http', 'https') or not parsed.netloc:
+            errors['homepage'] = 'Enter a valid http:// or https:// URL (up to 500 characters).'
+    trailer_key = _clean_trailer_key(raw, errors)
+    media = {
+        'overview': overview or None,
+        'tagline': tagline or None,
+        'release_date': release_date or None,
+        'runtime': runtime,
+        'imdb_id': imdb_id or None,
+        'poster_path': poster_path,
+        'backdrop_path': backdrop_path,
+        'homepage': homepage or None,
+        'trailer_key': trailer_key,
+    }
+
     genre_ids = []
     for value in raw.getlist('genre_ids'):
         gid = numeric({'genre': value}, 'genre', errors, True, 1)
@@ -113,8 +198,8 @@ def manual_entry(raw, c):
         elif gid not in genre_ids:
             genre_ids.append(gid)
     ids, names, roles = (raw.getlist(key) for key in ('actor_id', 'actor_name', 'role'))
-    if len(ids) != len(names) or len(ids) != len(roles) or len(ids) > 100:
-        errors['cast'] = 'Use at most 100 complete cast rows.'
+    if len(ids) != len(names) or len(ids) != len(roles) or len(ids) > 1000:
+        errors['cast'] = 'Use at most 1,000 complete cast rows.'
     cast = []
     for index, (aid, name, role) in enumerate(zip(ids, names, roles), 1):
         aid, name, role = aid.strip(), name.strip(), role.strip()
@@ -132,8 +217,8 @@ def manual_entry(raw, c):
             errors[key] = 'That actor ID is absent from the catalog.'
         cast.append(dict(actor_id=actor_id, name=name, role=role or 'Unknown role'))
     d_ids, d_names = (raw.getlist(key) for key in ('director_id', 'director_name'))
-    if len(d_ids) != len(d_names) or len(d_ids) > 50:
-        errors['directors'] = 'Use at most 50 complete director rows.'
+    if len(d_ids) != len(d_names) or len(d_ids) > 100:
+        errors['directors'] = 'Use at most 100 complete director rows.'
     directors = []
     for index, (did, name) in enumerate(zip(d_ids, d_names), 1):
         did, name = did.strip(), name.strip()
@@ -152,4 +237,20 @@ def manual_entry(raw, c):
         directors.append(dict(director_id=director_id, name=name))
     if errors:
         raise ValidationError(errors)
-    return dict(movie_id=movie_id, values=values, genre_ids=genre_ids, cast=cast, directors=directors)
+    return dict(entry_mode=mode, movie_id=movie_id, values=values, media=media, genre_ids=genre_ids, cast=cast, directors=directors)
+
+
+def manual_delete(raw, c):
+    """Validate movie ID and exact confirmation phrase before deleting a movie."""
+    errors = {}
+    movie_id = numeric(raw, 'movie_id', errors, True, -9223372036854775807)
+    if movie_id is None:
+        if 'movie_id' not in errors:
+            errors['movie_id'] = 'Enter or load an existing movie ID to remove.'
+    elif not c.execute('SELECT 1 FROM films WHERE id=?', (movie_id,)).fetchone():
+        errors['movie_id'] = 'That movie ID is absent from the catalog.'
+    if str(raw.get('confirm_delete', '') or '').strip() != 'Yes, I want to remove.':
+        errors['confirm_delete'] = 'Type "Yes, I want to remove." exactly to remove this entry.'
+    if errors:
+        raise ValidationError(errors)
+    return movie_id
