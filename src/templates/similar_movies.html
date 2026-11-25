@@ -1,9 +1,85 @@
-{% extends 'base.html' %}{% import 'macros.html' as m with context %}{% block content %}
+{% extends 'base.html' %}{% import 'macros.html' as m with context %}
+{% block title %}Similar Movies | Film Reel-ational Data{% endblock %}
+{% block content %}
 <header class="page-heading"><div><p class="eyebrow">Follow your taste</p><h1>Similar Movies</h1><p class="page-intro">Start with a movie you know. Find films connected by actors, title words, and genres.</p></div></header>
-<form method="get" class="panel"><label for="similar-query">Find a movie by title</label><div class="inline-controls"><input id="similar-query" name="q" value="{{ query }}" maxlength="200" placeholder="Try Toy Story or The Matrix" required><button class="btn btn-primary">Find movie</button></div></form>
+
+<form method="get" class="panel search-panel similar-search-panel" id="similar-search-form">
+  <div class="panel-header">
+    <div>
+      <h2 class="panel-title">Find a movie by title</h2>
+      <p class="panel-subtitle">Type at least 2 characters to pick from matching titles, or search the catalog.</p>
+    </div>
+  </div>
+  <div class="similar-search-controls">
+    <div class="movie-picker">
+      <label class="sr-only" for="similar-query">Movie title</label>
+      <input id="similar-query" name="q" type="text" value="{{ query }}" maxlength="200" autocomplete="off"
+             placeholder="Try Toy Story, Inception, or The Matrix" required
+             data-movie-autocomplete="similar-suggestions"
+             role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="similar-suggestions">
+      <div class="autocomplete-options" id="similar-suggestions" role="listbox" aria-label="Matching movie titles" hidden></div>
+    </div>
+    <button class="btn btn-primary similar-submit" type="submit">Find movie</button>
+  </div>
+  <p class="hint similar-search-hint" id="similar-autocomplete-status" aria-live="polite"></p>
+</form>
+
 {% if error %}<p class="alert alert-error" role="alert">{{ error }}</p>{% endif %}
-{% if not index_ready %}<section class="panel"><h2>The similarity index is not ready</h2><p>The catalog has changed or the index has not been built. Rebuild the similarity index to include the current catalog.</p></section>{% endif %}
-{% if query %}<section class="panel"><h2>Choose your starting movie</h2><ul class="movie-choices">{% for movie in choices %}<li><a href="{{ url_for('similar_movies',movie_id=movie.id,q=query) }}">{{ movie.title }}</a> <small>Movie #{{ movie.id }}</small></li>{% else %}<li>No titles match. Try a shorter title.</li>{% endfor %}</ul>{% if choices|length==30 %}<p class="hint">Showing the first 30 matches. Refine the title to narrow the list.</p>{% endif %}</section>{% endif %}
-{% if selected %}<section><h2>Movies like {{ m.movie_link(selected.id,selected.title,'') }}</h2><p class="hint">Cosine similarity measures shared metadata, not a probability that you’ll enjoy a movie. Each available group—cast, title, and genre—has equal weight. Rare shared features count more. Source records are combined and deduplicated for matching.</p>
-<div class="feature-grid">{% for movie in results %}<article class="panel similar-card"><p class="eyebrow">{{ '%.1f'|format(movie.score*100) }}% cosine similarity</p><h3>{{ m.movie_link(movie.id,movie.title,'') }}</h3><p>Shared: {{ movie.reasons[:12]|join(' · ') }}{% if movie.reasons|length>12 %} …{% endif %}</p><a href="{{ url_for('similar_movies',movie_id=movie.id) }}">Find movies like this →</a></article>{% else %}<p>No movies share these features in the catalog.</p>{% endfor %}</div></section>{% endif %}
+
+{% if not index_ready %}
+<section class="panel similar-status-panel">
+  <div class="results-heading">
+    <div>
+      <p class="eyebrow">Index status</p>
+      <h2>The similarity index is not ready</h2>
+    </div>
+    {% if features.settings %}<a class="btn btn-primary" href="{{ url_for('settings') }}">Open Settings to rebuild →</a>{% endif %}
+  </div>
+  <p>The catalog has changed since the similarity index was built, or the index has not been built yet. Rebuild the similarity index to compute recommendations for the current catalog.</p>
+</section>
+{% endif %}
+
+{% if query and not selected %}
+<section class="panel results-panel">
+  <div class="results-heading">
+    <div>
+      <p class="eyebrow">Matching titles</p>
+      <h2>Choose your starting movie</h2>
+    </div>
+    <span class="source-pill">{{ choices|length }}{% if choices|length == 30 %}+{% endif %} matches</span>
+  </div>
+  <ul class="movie-choices">{% for movie in choices %}
+    <li><a class="movie-choice-link" href="{{ url_for('similar_movies', movie_id=movie.id, q=query) }}"><span class="movie-choice-title">{{ movie.title }}</span><small class="movie-choice-id">Movie #{{ movie.id }}</small></a></li>
+  {% else %}
+    <li class="movie-choice-empty">No titles match “{{ query }}”. Try a shorter title.</li>
+  {% endfor %}</ul>
+  {% if choices|length == 30 %}<p class="hint">Showing the first 30 matches. Keep typing above or refine the title to narrow the list.</p>{% endif %}
+</section>
+{% endif %}
+
+{% if selected %}
+<section class="panel results-panel">
+  <div class="results-heading">
+    <div>
+      <p class="eyebrow">Cosine similarity recommendations</p>
+      <h2>Movies like {{ m.movie_link(selected.id, selected.title, '') }}</h2>
+    </div>
+    <span class="source-pill">{{ results|length }} similar films</span>
+  </div>
+  <p class="hint similar-methodology">Cosine similarity measures shared metadata, not a probability that you’ll enjoy a movie. Each available group—cast, title, and genre—has equal weight. Rare shared features count more. Source records are combined and deduplicated for matching.</p>
+  <div class="feature-grid similar-results-grid">{% for movie in results %}
+    <article class="panel similar-card">
+      <div class="similar-card-top">
+        <span class="rating-badge">{{ '%.1f'|format(movie.score * 100) }}% match</span>
+        <small>Movie #{{ movie.id }}</small>
+      </div>
+      <h3>{{ m.movie_link(movie.id, movie.title, '') }}</h3>
+      <p class="similar-reasons"><strong>Shared:</strong> {{ movie.reasons[:12]|join(' · ') }}{% if movie.reasons|length > 12 %} …{% endif %}</p>
+      <a class="similar-pivot" href="{{ url_for('similar_movies', movie_id=movie.id) }}">Find movies like this →</a>
+    </article>
+  {% else %}
+    <p class="empty-results">No movies share these features in the catalog.</p>
+  {% endfor %}</div>
+</section>
+{% endif %}
 {% endblock %}

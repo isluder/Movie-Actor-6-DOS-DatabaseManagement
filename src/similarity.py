@@ -116,6 +116,34 @@ def load(database, version):
     return payload['movies']
 
 
+def inspect(database, version):
+    """Describe index presence, freshness, and size without raising on corrupt files."""
+    path = index_path(database)
+    if not path.exists():
+        return dict(state='missing', ready=False, path=str(path), indexed_movies=0,
+                    index_version=None, size_bytes=0, updated_at=None)
+    stat = path.stat()
+    try:
+        payload = _load(str(path), stat.st_mtime_ns, stat.st_size)
+    except (OSError, ValueError, EOFError):
+        return dict(state='invalid', ready=False, path=str(path), indexed_movies=0,
+                    index_version=None, size_bytes=stat.st_size, updated_at=stat.st_mtime)
+    if not isinstance(payload, dict) or payload.get('format') != FORMAT:
+        return dict(state='invalid', ready=False, path=str(path), indexed_movies=0,
+                    index_version=None, size_bytes=stat.st_size, updated_at=stat.st_mtime)
+    index_version = payload.get('version')
+    ready = version != 'uninitialized' and index_version == version
+    return dict(
+        state='ready' if ready else 'stale',
+        ready=ready,
+        path=str(path),
+        indexed_movies=len(payload.get('movies') or []),
+        index_version=index_version,
+        size_bytes=stat.st_size,
+        updated_at=stat.st_mtime,
+    )
+
+
 def recommend(docs, movie_id, limit=20):
     by_id = {doc['id']: doc for doc in docs}
     selected = by_id.get(movie_id)

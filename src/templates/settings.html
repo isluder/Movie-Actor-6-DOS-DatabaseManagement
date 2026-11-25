@@ -1,0 +1,122 @@
+{% extends 'base.html' %}
+{% block title %}Settings | Film Reel-ational Data{% endblock %}
+{% block content %}
+<header class="page-heading">
+  <div>
+    <p class="eyebrow">Catalog administration</p>
+    <h1>Settings</h1>
+    <p class="page-intro">Inspect catalog health, rebuild the SQLite movie database from source CSV files, and rebuild the movie similarity index.</p>
+  </div>
+</header>
+
+{% if error %}<p class="alert alert-error" role="alert">{{ error }}</p>{% endif %}
+
+<div class="settings-grid">
+  <section class="panel results-panel settings-card">
+    <div class="results-heading">
+      <div>
+        <p class="eyebrow">Recommendations</p>
+        <h2>Similarity Index</h2>
+      </div>
+      {% if sim_status.state == 'ready' %}
+        <span class="status-pill status-ready">Ready</span>
+      {% elif sim_status.state == 'stale' %}
+        <span class="status-pill status-warn">Out of date</span>
+      {% else %}
+        <span class="status-pill status-missing">{{ 'Incompatible' if sim_status.state == 'invalid' else 'Not built' }}</span>
+      {% endif %}
+    </div>
+
+    <div class="settings-details">
+      {% if sim_status.state == 'ready' %}
+        <p>The similarity index matches the current catalog and is ready for <strong>Similar Movies</strong>.</p>
+      {% elif sim_status.state == 'stale' %}
+        <p>The existing index was built for an older catalog snapshot (<code>{{ sim_status.index_version[:12] }}</code>), while the current database is <code>{{ db_status.version[:12] }}</code>. Rebuild the index to include the current catalog.</p>
+      {% elif sim_status.state == 'invalid' %}
+        <p>The existing similarity index file could not be read or uses an older format. Rebuild it to restore recommendations.</p>
+      {% else %}
+        <p>No similarity index file exists yet beside the database. Build the index to enable <strong>Similar Movies</strong> recommendations.</p>
+      {% endif %}
+
+      <dl class="settings-meta">
+        <div><dt>Indexed movies</dt><dd>{{ '{:,}'.format(sim_status.indexed_movies) if sim_status.indexed_movies else '—' }}</dd></div>
+        <div><dt>Index file size</dt><dd>{{ '%.2f MB'|format(sim_status.size_mb) if sim_status.size_bytes else '—' }}</dd></div>
+        <div><dt>Last built</dt><dd>{{ sim_status.updated_display or 'Never' }}</dd></div>
+        <div><dt>Index version</dt><dd><code>{{ sim_status.index_version[:12] if sim_status.index_version else 'None' }}</code></dd></div>
+      </dl>
+    </div>
+
+    <form method="post" class="settings-form" data-busy-form>
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="action" value="rebuild-similarity">
+      <p class="hint">Builds sparse TF–IDF vectors across all catalog titles, cast credits, and genres (~15 seconds for the full 45k-movie catalog).</p>
+      <div class="form-actions">
+        <button class="btn btn-primary" type="submit" {% if not db_status.ready %}disabled{% endif %} data-busy-label="Rebuilding similarity index…">Rebuild similarity index</button>
+        {% if features.similar_movies and sim_status.ready %}
+          <a class="btn btn-secondary" href="{{ url_for('similar_movies') }}">Open Similar Movies →</a>
+        {% endif %}
+      </div>
+      <p class="hint settings-busy-status" role="status" aria-live="polite"></p>
+    </form>
+  </section>
+
+  <section class="panel results-panel settings-card">
+    <div class="results-heading">
+      <div>
+        <p class="eyebrow">SQLite Catalog</p>
+        <h2>Database</h2>
+      </div>
+      {% if db_status.ready %}
+        <span class="status-pill status-ready">Ready</span>
+      {% else %}
+        <span class="status-pill status-missing">{{ 'Uninitialized' if db_status.exists else 'Missing' }}</span>
+      {% endif %}
+    </div>
+
+    <div class="settings-details">
+      {% if db_status.ready %}
+        <p>The catalog database is initialized and serving queries. Rebuilding stages and validates a fresh database, backs up the current file to <code>src/backups/</code>, and swaps it atomically.</p>
+      {% else %}
+        <p>The catalog database has not been initialized yet. Choose a dataset below to import the movie catalog from <code>CSV-Files/</code>.</p>
+      {% endif %}
+
+      <dl class="settings-meta">
+        <div><dt>Movies</dt><dd>{{ '{:,}'.format(db_status.counts.movies) if db_status.counts else '—' }}</dd></div>
+        <div><dt>Actors</dt><dd>{{ '{:,}'.format(db_status.counts.actors) if db_status.counts else '—' }}</dd></div>
+        <div><dt>Cast roles</dt><dd>{{ '{:,}'.format(db_status.counts.roles) if db_status.counts else '—' }}</dd></div>
+        <div><dt>Catalog version</dt><dd><code>{{ db_status.version[:12] if db_status.version != 'uninitialized' else 'uninitialized' }}</code></dd></div>
+      </dl>
+    </div>
+
+    <form method="post" class="settings-form" data-busy-form>
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="action" value="rebuild-database">
+
+      <div class="form-group">
+        <label for="settings-dataset">Dataset source</label>
+        <select id="settings-dataset" name="dataset">
+          <option value="both" selected>Both datasets (The Movies Dataset + TMDB 5000)</option>
+          <option value="movies">The Movies Dataset only</option>
+          <option value="tmdb">TMDB 5000 only</option>
+          <option value="demo">Demo sample dataset</option>
+        </select>
+      </div>
+
+      <label class="checkbox-item settings-check">
+        <input type="checkbox" name="rebuild_similarity" value="yes" checked>
+        <span>Also rebuild the similarity index after rebuilding the database</span>
+      </label>
+
+      <label class="checkbox-item settings-check">
+        <input type="checkbox" name="confirm" value="yes" required>
+        <span>Back up and replace the current database (replaces any manual entries)</span>
+      </label>
+
+      <div class="form-actions">
+        <button class="btn btn-primary" type="submit" data-busy-label="Rebuilding database…">Rebuild database</button>
+      </div>
+      <p class="hint settings-busy-status" role="status" aria-live="polite"></p>
+    </form>
+  </section>
+</div>
+{% endblock %}

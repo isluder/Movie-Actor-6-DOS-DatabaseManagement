@@ -87,6 +87,44 @@ class AppTest(unittest.TestCase):
         self.assertEqual(similarity.build(self.path),4)
         self.assertNotIn(b'index is not ready',self.client.get('/similar-movies').data)
 
+    def test_similar_movie_autocomplete_and_settings(self):
+        from src import similarity
+        suggestions=self.client.get('/api/similar-movies/suggestions?q=Sec').json
+        self.assertEqual(suggestions['movies'][0]['title'],'Second')
+        self.assertEqual(self.client.get('/api/similar-movies/suggestions?q=S').json['movies'],[])
+        similar_html=self.client.get('/similar-movies').data
+        self.assertIn(b'type="text"',similar_html)
+        self.assertIn(b'data-movie-autocomplete="similar-suggestions"',similar_html)
+        self.assertIn(b'href="/settings"',similar_html)
+
+        settings_page=self.client.get('/settings')
+        self.assertEqual(settings_page.status_code,200)
+        self.assertIn(b'Not built',settings_page.data)
+        self.assertEqual(self.client.post('/settings',data={'action':'rebuild-similarity'}).status_code,400)
+        with self.client.session_transaction() as session:token=session['csrf']
+        rebuilt_sim=self.client.post('/settings',data={'csrf_token':token,'action':'rebuild-similarity'})
+        self.assertEqual(rebuilt_sim.status_code,303)
+        self.assertIn(b'Similarity index rebuilt for 4 movies',self.client.get('/settings').data)
+        self.assertTrue(similarity.index_path(self.path).exists())
+        with db.connection(self.path) as c:db.bump_version(c)
+        self.assertIn(b'Out of date',self.client.get('/settings').data)
+
+        self.assertEqual(self.client.post('/settings',data={'csrf_token':token,'action':'rebuild-database','dataset':'both'}).status_code,400)
+        rebuilt_db=self.client.post('/settings',data={'csrf_token':token,'action':'rebuild-database','dataset':'both','confirm':'yes','rebuild_similarity':'yes'})
+        self.assertEqual(rebuilt_db.status_code,303)
+        after=self.client.get('/settings').data
+        self.assertIn(b'Database rebuilt (4 movies, 3 actors)',after)
+        self.assertIn(b'Similarity index rebuilt for 4 movies',after)
+        self.assertNotIn(b'index is not ready',self.client.get('/similar-movies').data)
+
+        # Settings can also initialize a brand-new database from scratch.
+        fresh_path=Path(self.temp_case.name)/'fresh.db'
+        fresh_client=create_app(dict(TESTING=True,DATABASE=str(fresh_path),DATA_DIR=str(self.root),SECRET_KEY='test-secret',FEATURE_CONFIG=str(self.feature_config))).test_client()
+        self.assertEqual(fresh_client.get('/settings').status_code,200)
+        with fresh_client.session_transaction() as session:fresh_token=session['csrf']
+        self.assertEqual(fresh_client.post('/settings',data={'csrf_token':fresh_token,'action':'rebuild-database','dataset':'both','confirm':'yes'}).status_code,303)
+        self.assertEqual(fresh_client.get('/movie-search').status_code,200)
+
     def test_movie_cast_and_missing_cast_message(self):
         populated=self.client.get('/movie/1')
         self.assertIn(b'Same Name',populated.data)
@@ -197,8 +235,8 @@ with patch.object(Flask,'run',check):
             'box_office':['/bombs'], 'source_differences':['/source-differences'],
             'six_degrees':['/six-degrees','/api/connections','/api/actor-statistics'],
             'interactive_graph':['/api/neighborhood','/api/expand-node'],
-            'similar_movies':['/similar-movies'], 'sql_search':['/sql-search'],
-            'manual_entry':['/manual-entry'], 'knowledge_graph':['/knowledge-graph',
+            'similar_movies':['/similar-movies','/api/similar-movies/suggestions'], 'sql_search':['/sql-search'],
+            'manual_entry':['/manual-entry'], 'settings':['/settings'], 'knowledge_graph':['/knowledge-graph',
                 '/api/knowledge-graph/search','/api/knowledge-graph/view','/api/knowledge-graph/suggestions'],
         }
         config=Path(self.temp_case.name)/'all-page-switches.yaml'

@@ -1,5 +1,6 @@
 """Source-aware Flask catalog. Importing this module never initializes a database."""
 from contextlib import contextmanager
+from datetime import datetime, timezone
 import json
 import hmac
 import secrets
@@ -35,7 +36,7 @@ def create_app(config=None):
     app.config['FEATURES']=features.load_features(app.config['FEATURE_CONFIG'],app.config.get('FEATURES'))
     flags=app.config['FEATURES']
     enabled_pages={page:label for page,label in PAGES.items() if flags[features.PAGE_FEATURES[page]]}
-    landing_pages=['home',*PAGES,'knowledge_graph','sql_search','manual_entry','setup']
+    landing_pages=['home',*PAGES,'knowledge_graph','sql_search','manual_entry','settings','setup']
     home_endpoint=next((page for page in landing_pages if flags[features.ENDPOINT_FEATURES[page]]),None)
     # Schema creation is explicit through init-db/rebuild; factory construction is read-only for the database.
     @contextmanager
@@ -68,15 +69,15 @@ def create_app(config=None):
             if request.path.startswith('/api/'):return jsonify(errors={'feature':'This feature is disabled in the application configuration.'}),404
             abort(404,description='This feature is disabled in the application configuration.')
         if not Path(app.config['DATABASE']).exists():
-            if request.endpoint not in ('setup','static'):return catalog_unavailable()
+            if request.endpoint not in ('setup','static','settings'):return catalog_unavailable()
             return
         with connected() as c:
             if not c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='catalog_meta'").fetchone():
-                if request.endpoint not in ('setup','static'):return catalog_unavailable()
+                if request.endpoint not in ('setup','static','settings'):return catalog_unavailable()
                 return
             g.version=db.version(c)
             g.ready=g.version!='uninitialized' and db.schema_version(c)==db.SCHEMA_VERSION
-        if not g.ready and request.endpoint!='setup':return catalog_unavailable()
+        if not g.ready and request.endpoint not in ('setup','settings'):return catalog_unavailable()
     @app.context_processor
     def context():
         return dict(sources=db.SOURCES,pages=PAGES,nav_pages=enabled_pages,features=flags,home_endpoint=home_endpoint,
@@ -153,6 +154,38 @@ def create_app(config=None):
             return jsonify(catalog_graph.view(c,catalog_graph.filters(request.args,c),request.args.getlist('node'),request.args.get('expand')))
 
 
+    @app.route('/api/similar-movies/suggestions')
+    def similar_movie_suggestions():
+        query = request.args.get('q', '').strip()[:200]
+        if len(query) < 2:
+            return jsonify(movies=[], catalog_version=g.version)
+        with connected() as c:
+            rows = db.dictionaries(c.execute(
+                '''SELECT f.id, f.title, COALESCE(MAX(fv.vote_count), 0) AS votes
+                   FROM films f
+                   LEFT JOIN film_values fv ON fv.movie_id = f.id
+                   WHERE instr(lower(f.title), lower(?)) > 0
+                   GROUP BY f.id
+                   ORDER BY (instr(lower(f.title), lower(?)) = 1) DESC, votes DESC, f.title COLLATE NOCASE, f.id
+                   LIMIT 15''',
+                (query, query),
+            ))
+            if rows:
+                placeholders = ','.join('?' for _ in rows)
+                genre_map = {}
+                for row in c.execute(
+                    f'''SELECT DISTINCT fg.movie_id, cg.name
+                        FROM film_genres fg
+                        JOIN catalog_genres cg ON cg.id = fg.genre_id
+                        WHERE fg.movie_id IN ({placeholders})
+                        ORDER BY cg.name''',
+                    [item['id'] for item in rows],
+                ):
+                    genre_map.setdefault(row['movie_id'], []).append(row['name'])
+                for item in rows:
+                    item['genres'] = genre_map.get(item['id'], [])[:3]
+        return jsonify(movies=rows, catalog_version=g.version)
+
     @app.route('/similar-movies')
     def similar_movies():
         query = request.args.get('q', '').strip()[:200]
@@ -179,6 +212,69 @@ def create_app(config=None):
                 except ValueError:error = 'Choose a valid movie from the catalog.'
         return render_template('similar_movies.html', query=query, choices=choices, selected=selected,
                                results=results, index_ready=docs is not None, error=error), 400 if error else 200
+
+    @app.route('/settings', methods=['GET', 'POST'])
+    def settings():
+        session.setdefault('csrf', secrets.token_hex(32))
+        error = None
+        if request.method == 'POST':
+            if not hmac.compare_digest(session['csrf'].encode(), request.form.get('csrf_token', '').encode()):
+                abort(400, description='The form expired. Refresh the page and try again.')
+            action = request.form.get('action')
+            if action == 'rebuild-database':
+                dataset = request.form.get('dataset', 'both')
+                if dataset not in ('both', 'tmdb', 'movies', 'demo'):
+                    error = 'Choose a valid dataset selection.'
+                elif request.form.get('confirm') != 'yes':
+                    error = 'Confirm that you want to back up and replace the movie database.'
+                else:
+                    try:
+                        report = run_ingestion(app.config['DATA_DIR'], dataset, db_path=app.config['DATABASE'])
+                        message = (f"Database rebuilt ({report['movies']:,} movies, {report['actors']:,} actors). "
+                                   f"Backup saved to {Path(report['backup']).name}.")
+                        if request.form.get('rebuild_similarity') == 'yes':
+                            indexed = similarity.build(app.config['DATABASE'])
+                            message += f' Similarity index rebuilt for {indexed:,} movies.'
+                        flash(message, 'success')
+                        return redirect(url_for('settings'), code=303)
+                    except (ValueError, OSError, sqlite3.Error) as exc:
+                        error = str(exc)
+            elif action == 'rebuild-similarity':
+                if not g.ready:
+                    error = 'Initialize or rebuild the database before building the similarity index.'
+                else:
+                    try:
+                        indexed = similarity.build(app.config['DATABASE'])
+                        flash(f'Similarity index rebuilt for {indexed:,} movies.', 'success')
+                        return redirect(url_for('settings'), code=303)
+                    except (ValueError, OSError, sqlite3.Error) as exc:
+                        error = str(exc)
+            else:
+                error = 'Choose a valid settings action.'
+
+        db_status = dict(ready=g.ready, exists=Path(app.config['DATABASE']).exists(), version=g.version, counts=None, report=None)
+        if g.ready:
+            with connected() as c:
+                db_status['counts'] = {
+                    'movies': c.execute('SELECT COUNT(*) FROM films').fetchone()[0],
+                    'actors': c.execute('SELECT COUNT(*) FROM people').fetchone()[0],
+                    'roles': c.execute('SELECT COUNT(*) FROM cast_roles').fetchone()[0],
+                    'genres': c.execute('SELECT COUNT(*) FROM catalog_genres').fetchone()[0],
+                }
+                row = c.execute("SELECT value FROM catalog_meta WHERE key='report'").fetchone()
+                if row:
+                    try:
+                        db_status['report'] = json.loads(row[0])
+                    except ValueError:
+                        db_status['report'] = None
+        sim_status = similarity.inspect(app.config['DATABASE'], g.version)
+        if sim_status['updated_at']:
+            sim_status['updated_display'] = datetime.fromtimestamp(sim_status['updated_at'], tz=timezone.utc).strftime('%Y-%m-%d %H:%M UTC')
+        else:
+            sim_status['updated_display'] = None
+        sim_status['size_mb'] = round(sim_status['size_bytes'] / (1024 * 1024), 2) if sim_status['size_bytes'] else 0
+        return render_template('settings.html', db_status=db_status, sim_status=sim_status,
+                               csrf_token=session['csrf'], error=error), 400 if error else 200
 
     @app.route('/hidden-gems')
     def gems():return listing('gems')

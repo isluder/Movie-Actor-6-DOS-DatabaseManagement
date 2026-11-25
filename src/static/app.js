@@ -68,3 +68,138 @@ if (sqlExamples) {
     });
   }
 }
+
+for (const input of document.querySelectorAll('[data-movie-autocomplete]')) {
+  const list = document.getElementById(input.dataset.movieAutocomplete);
+  const picker = input.closest('.movie-picker');
+  const status = document.getElementById('similar-autocomplete-status');
+  let timer, controller, sequence = 0, activeIndex = -1, items = [];
+
+  const closeList = () => {
+    list.replaceChildren();
+    list.hidden = true;
+    activeIndex = -1;
+    items = [];
+    input.setAttribute('aria-expanded', 'false');
+    input.removeAttribute('aria-activedescendant');
+  };
+
+  const selectMovie = movie => {
+    const params = new URLSearchParams({movie_id: String(movie.id), q: movie.title});
+    window.location.assign('/similar-movies?' + params.toString());
+  };
+
+  const setActive = nextIndex => {
+    const buttons = list.querySelectorAll('[role="option"]');
+    if (!buttons.length) return;
+    activeIndex = (nextIndex + buttons.length) % buttons.length;
+    buttons.forEach((button, index) => {
+      const active = index === activeIndex;
+      button.setAttribute('aria-selected', active ? 'true' : 'false');
+      if (active) {
+        input.setAttribute('aria-activedescendant', button.id);
+        button.scrollIntoView({block: 'nearest'});
+      }
+    });
+  };
+
+  input.addEventListener('input', () => {
+    clearTimeout(timer);
+    controller?.abort();
+    const seq = ++sequence;
+    const value = input.value.trim();
+    if (value.length < 2) {
+      closeList();
+      if (status) status.textContent = '';
+      return;
+    }
+    timer = setTimeout(async () => {
+      controller = new AbortController();
+      try {
+        const response = await fetch('/api/similar-movies/suggestions?' + new URLSearchParams({q: value}), {signal: controller.signal});
+        if (!response.ok) return;
+        const data = await response.json();
+        if (seq !== sequence) return;
+        items = data.movies || [];
+        list.replaceChildren();
+        activeIndex = -1;
+        input.removeAttribute('aria-activedescendant');
+        if (!items.length) {
+          closeList();
+          if (status) status.textContent = 'No instant title matches. Press Enter to search the full catalog.';
+          return;
+        }
+        items.forEach((movie, index) => {
+          const option = document.createElement('button');
+          option.type = 'button';
+          option.className = 'autocomplete-option';
+          option.id = `${list.id}-option-${index}`;
+          option.setAttribute('role', 'option');
+          option.setAttribute('aria-selected', 'false');
+
+          const main = document.createElement('span');
+          main.className = 'autocomplete-option-main';
+          const title = document.createElement('span');
+          title.className = 'autocomplete-option-title';
+          title.textContent = movie.title;
+          main.append(title);
+          if (movie.genres && movie.genres.length) {
+            const genres = document.createElement('span');
+            genres.className = 'autocomplete-option-genres';
+            genres.textContent = movie.genres.join(' · ');
+            main.append(genres);
+          }
+
+          const meta = document.createElement('span');
+          meta.className = 'autocomplete-option-id';
+          meta.textContent = `Movie #${movie.id}`;
+
+          option.append(main, meta);
+          option.addEventListener('mousedown', event => event.preventDefault());
+          option.addEventListener('click', () => selectMovie(movie));
+          list.append(option);
+        });
+        list.hidden = false;
+        input.setAttribute('aria-expanded', 'true');
+        if (status) status.textContent = `${items.length} matching titles — click one or use ↑/↓ and Enter.`;
+      } catch (error) {
+        if (error.name !== 'AbortError' && status) {
+          closeList();
+          status.textContent = 'Autocomplete unavailable. Press Enter to search normally.';
+        }
+      }
+    }, 180);
+  });
+
+  input.addEventListener('keydown', event => {
+    if (list.hidden || !items.length) return;
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      setActive(activeIndex + 1);
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      setActive(activeIndex <= 0 ? items.length - 1 : activeIndex - 1);
+    } else if (event.key === 'Enter' && activeIndex >= 0 && items[activeIndex]) {
+      event.preventDefault();
+      selectMovie(items[activeIndex]);
+    } else if (event.key === 'Escape') {
+      closeList();
+    }
+  });
+
+  document.addEventListener('click', event => {
+    if (picker && !picker.contains(event.target)) closeList();
+  });
+}
+
+for (const form of document.querySelectorAll('[data-busy-form]')) {
+  form.addEventListener('submit', () => {
+    const button = form.querySelector('button[type="submit"]');
+    const status = form.querySelector('.settings-busy-status');
+    if (button) {
+      button.disabled = true;
+      if (button.dataset.busyLabel) button.textContent = button.dataset.busyLabel;
+    }
+    if (status) status.textContent = 'Working — please wait until this completes…';
+  });
+}
