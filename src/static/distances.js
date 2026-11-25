@@ -2,6 +2,7 @@
 (() => {
   const start = document.getElementById('start');
   const source = document.getElementById('source');
+  const network = document.getElementById('network');
   const status = document.getElementById('distance-status');
   const chart = document.getElementById('distance-chart');
   if (!start || !source || !status || !chart) return;
@@ -66,7 +67,9 @@
     if (!start.value) {status.textContent='Select a From actor to see their reach across the catalog.';return;}
     controller=new AbortController();status.textContent='Calculating shortest distances across the selected cast network…';
     try {
-      const response=await fetch('/api/actor-statistics?'+new URLSearchParams({start:start.value,source:source.value}), {signal:controller.signal});
+      const params = {start:start.value,source:source.value};
+      if (network?.value) params.network = network.value;
+      const response=await fetch('/api/actor-statistics?'+new URLSearchParams(params), {signal:controller.signal});
       const data=await response.json();if (epoch!==sequence) return;
       if (!response.ok) {status.textContent=Object.values(data.errors || {}).join(' ') || 'Statistics unavailable. Please try again.';return;}
       render(data);
@@ -74,6 +77,6 @@
       if (epoch===sequence && error.name!=='AbortError') status.textContent='Statistics unavailable. Select the actor again to retry.';
     }
   }
-  start.addEventListener('change',load);source.addEventListener('change',load);
+  start.addEventListener('change',load);source.addEventListener('change',load);network?.addEventListener('change',load);
   load();
 })();

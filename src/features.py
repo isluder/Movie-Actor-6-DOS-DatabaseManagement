@@ -30,6 +30,7 @@ ENDPOINT_FEATURES = {
     'home':'home', 'movie_detail':'movie_details', 'setup':'setup', 'settings':'settings',
     'tmdb_sync_status': 'settings',
     'similar_movie_suggestions': 'similar_movies',
+    'similar_movies_recommend': 'similar_movies',
     'knowledge_graph': 'knowledge_graph',
     'knowledge_graph_search':'knowledge_graph', 'knowledge_graph_view':'knowledge_graph',
     'knowledge_graph_suggestions':'knowledge_graph',

@@ -29,8 +29,10 @@ def cards(catalog, result, source_label, page_type, flags):
     match_scope = 'All matches · ' + source_label
     add('movies', 'Movies in catalog', catalog['movies'], 'count', catalog_scope,
         'Distinct visible movie identities across all sources.', icon='▣')
-    add('actors', 'Actors in catalog', catalog['actors'], 'count', catalog_scope,
-        'Distinct actor identities in the catalog.', 'blue', '◉')
+    add('actors', 'People in catalog', catalog['actors'], 'count', catalog_scope,
+        'Distinct actor and director identities in the catalog.', 'blue', '◉')
+    add('directors', 'Directors in catalog', catalog['directors'], 'count', catalog_scope,
+        'Distinct director identities credited in the catalog.', 'blue', '◈')
     add('roles', 'Source cast roles', catalog['roles'], 'count', catalog_scope,
         'Source-labeled cast roles, including multiple roles and source memberships.', 'blue')
     add('genres', 'Genres in catalog', catalog['genres'], 'count', catalog_scope,

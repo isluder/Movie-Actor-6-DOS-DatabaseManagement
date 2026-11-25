@@ -160,6 +160,59 @@ def create_app(config=None):
             return jsonify(catalog_graph.view(c,catalog_graph.filters(request.args,c),request.args.getlist('node'),request.args.get('expand')))
 
 
+    def similarity_weights(raw):
+        errors = {}
+        weights = {}
+        for group in similarity.GROUPS:
+            weights[group] = valid.numeric(
+                raw,
+                f'w_{group}',
+                errors,
+                integer=False,
+                minimum=0,
+                maximum=similarity.MAX_WEIGHT,
+                default=similarity.DEFAULT_WEIGHTS[group],
+            )
+        if errors:
+            raise valid.ValidationError(errors)
+        return weights
+
+    def attach_similarity_reasons(c, results):
+        person_ids = set()
+        genre_ids = set()
+        for result in results:
+            for token in result['shared']:
+                if token.startswith(('actor:', 'director:')):
+                    try:
+                        person_ids.add(int(token.split(':', 1)[1]))
+                    except ValueError:
+                        pass
+                elif token.startswith('genre:'):
+                    try:
+                        genre_ids.add(int(token.split(':', 1)[1]))
+                    except ValueError:
+                        pass
+        people = {}
+        if person_ids:
+            placeholders = ','.join('?' for _ in person_ids)
+            people = dict(c.execute(f'SELECT id,name FROM people WHERE id IN ({placeholders})', sorted(person_ids)))
+        genres = {}
+        if genre_ids:
+            placeholders = ','.join('?' for _ in genre_ids)
+            genres = dict(c.execute(f'SELECT id,name FROM catalog_genres WHERE id IN ({placeholders})', sorted(genre_ids)))
+        for result in results:
+            reasons = []
+            for token in result['shared']:
+                if token.startswith('director:'):
+                    reasons.append('Dir. ' + people.get(int(token[9:]), 'Director'))
+                elif token.startswith('actor:'):
+                    reasons.append(people.get(int(token[6:]), 'Actor'))
+                elif token.startswith('genre:'):
+                    reasons.append(genres.get(int(token[6:]), 'Genre'))
+                else:
+                    reasons.append(token[6:])
+            result['reasons'] = reasons
+
     @app.route('/api/similar-movies/suggestions')
     def similar_movie_suggestions():
         query = request.args.get('q', '').strip()[:200]
@@ -192,32 +245,70 @@ def create_app(config=None):
                     item['genres'] = genre_map.get(item['id'], [])[:3]
         return jsonify(movies=rows, catalog_version=g.version)
 
+    @app.route('/api/similar-movies/recommend')
+    def similar_movies_recommend():
+        weights = similarity_weights(request.args)
+        raw_id = request.args.get('movie_id')
+        try:
+            mid = int(raw_id)
+            if abs(mid) > 9223372036854775807:
+                raise ValueError()
+        except (TypeError, ValueError):
+            raise valid.ValidationError({'movie_id': 'Choose a valid movie from the catalog.'})
+        with connected() as c:
+            if not c.execute('SELECT 1 FROM films WHERE id=?', (mid,)).fetchone():
+                raise valid.ValidationError({'movie_id': 'Choose a valid movie from the catalog.'})
+            version = db.version(c)
+            docs = similarity.load(app.config['DATABASE'], version)
+            if docs is None:
+                return jsonify(errors={'index': 'The similarity index is not ready.'}, index_ready=False, catalog_version=version), 503
+            selected, results = similarity.recommend(docs, mid, weights=weights)
+            attach_similarity_reasons(c, results)
+        return jsonify(
+            selected={'id': selected['id'], 'title': selected['title'], 'groups': selected.get('groups', [])},
+            results=results,
+            weights=weights,
+            index_ready=True,
+            catalog_version=version,
+        )
+
     @app.route('/similar-movies')
     def similar_movies():
         query = request.args.get('q', '').strip()[:200]
         selected = None; results = []; choices = []; error = None
+        try:
+            weights = similarity_weights(request.args)
+        except valid.ValidationError as exc:
+            weights = dict(similarity.DEFAULT_WEIGHTS)
+            error = str(exc)
         with connected() as c:
             docs = similarity.load(app.config['DATABASE'], db.version(c))
             if query:
                 # instr treats percent/underscore as literal title characters.
                 choices = db.dictionaries(c.execute("SELECT id,title FROM films WHERE instr(lower(title),lower(?))>0 ORDER BY title,id LIMIT 30", (query,)))
             raw_id = request.args.get('movie_id')
-            if raw_id is not None:
+            if raw_id is not None and not error:
                 try:
                     mid = int(raw_id)
                     if abs(mid)>9223372036854775807:raise ValueError()
                     if not c.execute('SELECT 1 FROM films WHERE id=?', (mid,)).fetchone():raise ValueError()
                     if docs is not None:
-                        selected, results = similarity.recommend(docs, mid)
-                        actors = dict(c.execute('SELECT id,name FROM people'))
-                        genres = dict(c.execute('SELECT id,name FROM catalog_genres'))
-                        for result in results:
-                            result['reasons'] = [actors.get(int(token[6:]), 'Actor') if token.startswith('actor:') else
-                                                 genres.get(int(token[6:]), 'Genre') if token.startswith('genre:') else
-                                                 token[6:] for token in result['shared']]
+                        selected, results = similarity.recommend(docs, mid, weights=weights)
+                        attach_similarity_reasons(c, results)
                 except ValueError:error = 'Choose a valid movie from the catalog.'
-        return render_template('similar_movies.html', query=query, choices=choices, selected=selected,
-                               results=results, index_ready=docs is not None, error=error), 400 if error else 200
+        return render_template(
+            'similar_movies.html',
+            query=query,
+            choices=choices,
+            selected=selected,
+            results=results,
+            weights=weights,
+            default_weights=similarity.DEFAULT_WEIGHTS,
+            equal_weights=similarity.EQUAL_WEIGHTS,
+            max_weight=similarity.MAX_WEIGHT,
+            index_ready=docs is not None,
+            error=error,
+        ), 400 if error else 200
 
     @app.route('/settings', methods=['GET', 'POST'])
     def settings():
@@ -358,6 +449,7 @@ def create_app(config=None):
                 db_status['counts'] = {
                     'movies': c.execute('SELECT COUNT(*) FROM films').fetchone()[0],
                     'actors': c.execute('SELECT COUNT(*) FROM people').fetchone()[0],
+                    'directors': c.execute('SELECT COUNT(DISTINCT director_id) FROM film_directors').fetchone()[0],
                     'roles': c.execute('SELECT COUNT(*) FROM cast_roles').fetchone()[0],
                     'genres': c.execute('SELECT COUNT(*) FROM catalog_genres').fetchone()[0],
                 }
@@ -437,8 +529,9 @@ def create_app(config=None):
             except valid.ValidationError as exc:errors = exc.errors
         with connected() as c:genre_list = db.genres(c)
         cast_rows = list(zip(request.form.getlist('actor_id'), request.form.getlist('actor_name'), request.form.getlist('role'))) or [('', '', '')]
+        director_rows = list(zip(request.form.getlist('director_id'), request.form.getlist('director_name'))) or [('', '')]
         return render_template('manual_entry.html', values=request.form, errors=errors, genres=genre_list,
-                               cast_rows=cast_rows, csrf_token=session['csrf']), 400 if errors else 200
+                               cast_rows=cast_rows, director_rows=director_rows, csrf_token=session['csrf']), 400 if errors else 200
 
     @app.route('/movie/<int(signed=True):movie_id>')
     def movie_detail(movie_id):
@@ -475,14 +568,16 @@ def create_app(config=None):
     def actor_statistics_api():
         with connected() as c:
             f=valid.query(request.args,'degrees',c)
-            if f['start'] is None:raise valid.ValidationError({'start':'Select a starting actor.'})
-            out=graph.actor_statistics(c,app.config['DATABASE'],f['start'],f['source'])
+            if f['start'] is None:raise valid.ValidationError({'start':'Select a starting person.'})
+            out=graph.actor_statistics(c,app.config['DATABASE'],f['start'],f['source'],f['network'])
             out['dashboard']=dashboard.degree_cards(out)
             return jsonify(out)
 
     @app.route('/api/actors')
     def actors_api():
-        with connected() as c:return jsonify(actors=db.suggestions(c,request.args.get('q','')[:100]),catalog_version=db.version(c))
+        kind=request.args.get('kind')
+        if kind not in (None,'','actor','director'):kind=None
+        with connected() as c:return jsonify(actors=db.suggestions(c,request.args.get('q','')[:100],kind=kind or None),catalog_version=db.version(c))
 
     @app.route('/api/connections')
     @app.route('/api/neighborhood')
@@ -510,7 +605,7 @@ def create_app(config=None):
                 return jsonify(errors={'node':'This node is absent from the current catalog.'}),404
             if request.args.get('catalog_version') not in (None,db.version(c)):
                 return jsonify(errors={'catalog':'The catalog changed. Find the connection again before expanding.'}),409
-            return jsonify(graph.expand(c,app.config['DATABASE'],node[0],entity_id,f['source'],offset,limit))
+            return jsonify(graph.expand(c,app.config['DATABASE'],node[0],entity_id,f['source'],offset,limit,f['network']))
 
     @app.cli.command('build-similarity-index')
     @click.option('--benchmark', is_flag=True, help='Estimate time from a sample without building the index.')
@@ -541,7 +636,8 @@ def create_app(config=None):
     @click.option('--no-skip-cached', is_flag=True, help='Re-fetch movies already in tmdb_api_cache.csv.')
     @click.option('--rebuild-similarity', is_flag=True, help='Rebuild similarity index after sync.')
     @click.option('--no-values', is_flag=True, help='Only cache display metadata without adding tmdb_api film_values.')
-    def sync_tmdb(enrich, feed, pages, from_year, to_year, min_votes, max_per_year, no_skip_cached, rebuild_similarity, no_values):
+    @click.option('--backfill-directors', type=int, default=0, help='Fetch directors for up to N TMDB-API-cached movies missing directors.')
+    def sync_tmdb(enrich, feed, pages, from_year, to_year, min_votes, max_per_year, no_skip_cached, rebuild_similarity, no_values, backfill_directors):
         creds = tmdb_api.get_credentials(app.config['TMDB_ENV_FILE'])
         if not (creds['read_token'] or creds['api_key']):
             raise click.ClickException('Set TMDB_READ_TOKEN or TMDB_API_KEY in .env first.')
@@ -549,6 +645,12 @@ def create_app(config=None):
         if enrich > 0:
             out['enrich'] = tmdb_api.batch_enrich(app.config['DATABASE'], tmdb_cache_dir(), creds,
                                                   limit=enrich, include_values=not no_values)
+        if backfill_directors > 0:
+            out['backfill_directors'] = tmdb_api.backfill_directors(
+                app.config['DATABASE'], tmdb_cache_dir(), creds, limit=backfill_directors
+            )
+            if rebuild_similarity and out['backfill_directors']['updated']:
+                out['indexed_movies'] = similarity.build(app.config['DATABASE'])
         if feed:
             out['import'] = tmdb_api.import_feed(app.config['DATABASE'], tmdb_cache_dir(), creds,
                                                  feed=feed, pages=pages)
@@ -562,7 +664,7 @@ def create_app(config=None):
                 rebuild_similarity_fn=similarity.build if rebuild_similarity else None,
             )
         if not out:
-            raise click.ClickException('Pass --enrich N, --feed <feed>, or --from-year/--to-year.')
+            raise click.ClickException('Pass --enrich N, --backfill-directors N, --feed <feed>, or --from-year/--to-year.')
         click.echo(json.dumps(out, indent=2))
 
     return app

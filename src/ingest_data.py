@@ -49,13 +49,14 @@ def identity(value):
 
 
 def import_source(c,source,movies_path,credits_path,max_cast,report):
-    expected=set(); actual_pairs=set(); expected_roles=set(); source_counts=Counter(); variants={}
+    expected=set(); actual_pairs=set(); expected_roles=set(); director_pairs=set(); source_counts=Counter(); variants={}
     csv.field_size_limit(16*1024*1024)
     for kind,path in [('movies',movies_path),('credits',credits_path)]:
         with path.open(encoding='utf-8-sig',newline='') as stream:
             reader=csv.DictReader(stream)
             required={'id','title','budget','revenue','vote_average','vote_count','genres'} if kind=='movies' else {'cast', 'movie_id' if source=='tmdb' else 'id'}
             if not required.issubset(reader.fieldnames or []):raise ValueError(f'{path}: missing headers {sorted(required-set(reader.fieldnames or []))}')
+            has_crew = kind == 'credits' and 'crew' in (reader.fieldnames or [])
             for row in reader:
                 source_counts[kind+'_rows']+=1
                 try:
@@ -114,6 +115,16 @@ def import_source(c,source,movies_path,credits_path,max_cast,report):
                         c.execute('INSERT OR IGNORE INTO people VALUES(?,?)',(aid,name))
                         c.execute('INSERT OR IGNORE INTO cast_roles VALUES(?,?,?,?,?)',(mid,aid,role,source,index))
                         actual_pairs.add((mid,aid))
+                    if has_crew:
+                        try:crew=parse_json_or_literal(row.get('crew',''))
+                        except (ValueError,SyntaxError,TypeError):crew=[];warnings.append('Invalid crew')
+                        for index,member in enumerate(crew):
+                            if str(member.get('job') or '').strip().casefold()!='director':continue
+                            try:did=identity(member.get('id'));name=str(member.get('name') or '').strip();assert name
+                            except (ValueError,AssertionError):warnings.append(f'Invalid director at index {index}');continue
+                            c.execute('INSERT OR IGNORE INTO people VALUES(?,?)',(did,name))
+                            c.execute('INSERT OR IGNORE INTO film_directors VALUES(?,?,?)',(mid,did,source))
+                            director_pairs.add((mid,did))
                     source_counts['warning_rows']+=bool(warnings)
     actual={r[0] for r in c.execute('SELECT DISTINCT movie_id FROM film_values WHERE source=?',(source,))}
     if actual!=expected:raise ValueError('Movie ID coverage mismatch: '+source)
@@ -122,7 +133,8 @@ def import_source(c,source,movies_path,credits_path,max_cast,report):
     source_counts.update(unique_movie_ids=len(expected),duplicate_rows=source_counts['movies_valid_rows']-len(expected),
                          ambiguous_movie_ids=sum(len(v)>1 for v in variants.values()),source_roles=len(expected_roles),
                          imported_roles=len(imported_roles),missing_roles=len(expected_roles-imported_roles),
-                         source_cast_pairs=len({(m,a) for m,a,_ in expected_roles}),imported_cast_pairs=len(actual_pairs))
+                         source_cast_pairs=len({(m,a) for m,a,_ in expected_roles}),imported_cast_pairs=len(actual_pairs),
+                         imported_director_pairs=len(director_pairs))
     source_counts['movies_without_imported_cast']=len(expected-{m for m,a in actual_pairs})
     report['sources'][source]=dict(source_counts)
     return expected
@@ -152,6 +164,10 @@ def import_api_cache(c, data_dir):
                 cast = parse_json_or_literal(row.get('cast', ''))
             except (ValueError, SyntaxError, TypeError):
                 cast = []
+            try:
+                directors = parse_json_or_literal(row.get('directors', ''))
+            except (ValueError, SyntaxError, TypeError):
+                directors = []
             entry = {
                 'id': mid,
                 'title': title,
@@ -161,6 +177,7 @@ def import_api_cache(c, data_dir):
                 'vote_count': number(row.get('vote_count'), True),
                 'genres': [{'id': int(g['id']), 'name': str(g['name'])} for g in genres if g.get('id') and g.get('name')],
                 'cast': cast,
+                'directors': [{'id': int(d['id']), 'name': str(d['name'])} for d in directors if d.get('id') and d.get('name')],
                 'overview': tmdb_api.clean_text(row.get('overview'), 5000),
                 'tagline': tmdb_api.clean_text(row.get('tagline'), 500),
                 'release_date': tmdb_api.clean_release_date(row.get('release_date')),
@@ -201,13 +218,16 @@ def stage_catalog(path, selection='both', data_dir=DATA_DIR, max_cast=None):
             fixture=json.loads((db.BASE_DIR/'sample_data.json').read_text())
             with tempfile.TemporaryDirectory() as temp:
                 mp=Path(temp)/'movies.csv';cp=Path(temp)/'credits.csv'
-                genres=dict(fixture['catalog_genres'])
+                genres=dict(fixture.get('catalog_genres') or fixture.get('genre_types') or [])
                 with mp.open('w',newline='') as mf,cp.open('w',newline='') as cf:
                     mw=csv.DictWriter(mf,fieldnames=['id','title','budget','revenue','vote_average','vote_count','genres']);mw.writeheader()
-                    cw=csv.DictWriter(cf,fieldnames=['id','cast']);cw.writeheader()
-                    for mid,title,budget,revenue,rating,votes,gids,cast in fixture['sample_movies']:
+                    cw=csv.DictWriter(cf,fieldnames=['id','cast','crew']);cw.writeheader()
+                    for item in fixture['sample_movies']:
+                        mid,title,budget,revenue,rating,votes,gids,cast=item[:8]
+                        directors=item[8] if len(item)>8 else []
                         mw.writerow(dict(id=mid,title=title,budget=budget,revenue=revenue,vote_average=rating,vote_count=votes,genres=json.dumps([dict(id=g,name=genres[g]) for g in gids])))
-                        cw.writerow(dict(id=mid,cast=json.dumps([dict(id=a,name=n,character=r) for a,n,r in cast])))
+                        cw.writerow(dict(id=mid,cast=json.dumps([dict(id=a,name=n,character=r) for a,n,r in cast]),
+                                         crew=json.dumps([dict(id=d,name=n,job='Director') for d,n in directors])))
                 sets.append(import_source(c,'demo',mp,cp,max_cast,report))
         else:
             for source in selected:
@@ -227,6 +247,8 @@ def stage_catalog(path, selection='both', data_dir=DATA_DIR, max_cast=None):
         report['actors']=c.execute('SELECT COUNT(*) FROM people').fetchone()[0]
         report['cast_pairs']=c.execute('SELECT COUNT(*) FROM (SELECT DISTINCT movie_id,actor_id FROM cast_roles)').fetchone()[0]
         report['roles']=c.execute('SELECT COUNT(*) FROM cast_roles').fetchone()[0]
+        report['director_links']=c.execute('SELECT COUNT(*) FROM film_directors').fetchone()[0]
+        report['directors']=c.execute('SELECT COUNT(DISTINCT director_id) FROM film_directors').fetchone()[0]
         report['genre_links']=c.execute('SELECT COUNT(*) FROM film_genres').fetchone()[0]
         c.executemany('INSERT INTO catalog_meta VALUES(?,?)',[('version',run_id),('report',json.dumps(report)),('schema_version',db.SCHEMA_VERSION)])
     with db.connection(path) as c:
@@ -241,7 +263,7 @@ def activate(stage, target):
     backup=backup_dir/(target.stem+'-'+datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')+'.db')
     # Child tables come first so old schemas with foreign keys can also migrate.
     obsolete = ['saved_queries','login_attempts','users','cast_suppressions','edit_history',
-                'local_overrides','film_media','film_genres','cast_roles','actor_names','film_values',
+                'local_overrides','film_media','film_genres','film_directors','cast_roles','actor_names','film_values',
                 'source_records','source_files','catalog_genres','people','films',
                 'import_runs','catalog_meta','Movie_Cast','Genres','Genre_Types','Actors','Movies']
     with db.connection(target) as c:

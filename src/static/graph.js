@@ -44,7 +44,7 @@
     if (anchor.empty()) return;
     expanding=true;pinned=true;expansionController=new AbortController();detail(anchor.data());
     status.textContent=`Loading neighbors of ${anchor.data('label')}…`;
-    const params=new URLSearchParams({node:id,source:activeData.source,catalog_version:activeData.catalog_version,
+    const params=new URLSearchParams({node:id,source:activeData.source,network:activeData.network||'all',catalog_version:activeData.catalog_version,
       offset:progress?.next_offset || 0,limit:room});
     try {
       const response=await fetch('/api/expand-node?'+params,{signal:expansionController.signal});

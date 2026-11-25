@@ -54,6 +54,18 @@ if (castRows) {
   });
 }
 
+const directorRows = document.getElementById('manual-director-rows');
+if (directorRows) {
+  document.getElementById('add-director-row').addEventListener('click', () => {
+    if (directorRows.children.length >= 50) return;
+    directorRows.append(document.getElementById('manual-director-template').content.cloneNode(true));
+    directorRows.lastElementChild.querySelector('input').focus();
+  });
+  directorRows.addEventListener('click', event => {
+    if (event.target.closest('[data-remove-director]')) event.target.closest('.manual-director-row').remove();
+  });
+}
+
 const sqlExamples = document.getElementById('sql-examples');
 if (sqlExamples) {
   const examples = JSON.parse(sqlExamples.textContent);
@@ -86,6 +98,9 @@ for (const input of document.querySelectorAll('[data-movie-autocomplete]')) {
 
   const selectMovie = movie => {
     const params = new URLSearchParams({movie_id: String(movie.id), q: movie.title});
+    for (const inputWeight of document.querySelectorAll('[data-sync-weight]')) {
+      params.set(`w_${inputWeight.dataset.syncWeight}`, inputWeight.value);
+    }
     window.location.assign('/similar-movies?' + params.toString());
   };
 
@@ -244,7 +259,7 @@ if (discoverBox) {
     if (cancelForm) cancelForm.hidden = !running;
   };
 
-  if (discoverBox.dataset.syncState === 'running') {
+    if (discoverBox.dataset.syncState === 'running') {
     const timer = setInterval(async () => {
       try {
         const response = await fetch('/api/settings/tmdb-sync-status');
@@ -257,4 +272,168 @@ if (discoverBox) {
       }
     }, 1200);
   }
+}
+
+const similarWorkbench = document.getElementById('similar-workbench');
+if (similarWorkbench) {
+  const form = document.getElementById('similar-weights-form');
+  const grid = document.getElementById('similar-results-grid');
+  const countPill = document.getElementById('similar-count-pill');
+  const methodology = document.getElementById('similar-methodology');
+  const status = document.getElementById('similar-weights-status');
+  const movieId = similarWorkbench.dataset.movieId;
+  const movieDetailsEnabled = similarWorkbench.dataset.movieDetails !== 'disabled';
+  const sliders = [...form.querySelectorAll('[data-weight-slider]')];
+  const PRESETS = {
+    recommended: {genre: 4, actor: 3, director: 3, title: 1},
+    equal: {genre: 1, actor: 1, director: 1, title: 1},
+  };
+  let timer, controller, sequence = 0;
+
+  const currentWeights = () => {
+    const out = {};
+    for (const slider of sliders) out[slider.dataset.weightSlider] = Number(slider.value);
+    return out;
+  };
+
+  const updateReadouts = () => {
+    const weights = currentWeights();
+    let total = 0;
+    for (const slider of sliders) {
+      const key = slider.dataset.weightSlider;
+      const shareNode = form.querySelector(`[data-weight-share="${key}"]`);
+      if (shareNode && shareNode.textContent !== 'n/a') total += weights[key];
+    }
+    for (const slider of sliders) {
+      const key = slider.dataset.weightSlider;
+      const val = weights[key];
+      const output = document.getElementById(`w-${key}-value`);
+      if (output) output.textContent = String(val);
+      const shareNode = form.querySelector(`[data-weight-share="${key}"]`);
+      if (shareNode && shareNode.textContent !== 'n/a') {
+        const pct = total > 0 ? Math.round((val / total) * 100) : 0;
+        shareNode.textContent = `${pct}%`;
+      }
+      const synced = document.querySelector(`[data-sync-weight="${key}"]`);
+      if (synced) synced.value = String(val);
+    }
+    if (methodology) {
+      methodology.textContent = `Weighted group cosine similarity across genres (${weights.genre}), cast (${weights.actor}), directors (${weights.director}), and title words (${weights.title}). Rare shared features count more. Source records are combined and deduplicated for matching.`;
+    }
+  };
+
+  const renderResults = (results, weights) => {
+    grid.replaceChildren();
+    if (countPill) countPill.textContent = `${results.length} similar films`;
+    if (!results.length) {
+      const empty = document.createElement('p');
+      empty.className = 'empty-results';
+      empty.textContent = 'No movies share these active features in the catalog.';
+      grid.append(empty);
+      return;
+    }
+    const weightParams = new URLSearchParams({
+      w_genre: String(weights.genre),
+      w_actor: String(weights.actor),
+      w_director: String(weights.director),
+      w_title: String(weights.title),
+    });
+    for (const movie of results) {
+      const card = document.createElement('article');
+      card.className = 'panel similar-card';
+
+      const top = document.createElement('div');
+      top.className = 'similar-card-top';
+      const badge = document.createElement('span');
+      badge.className = 'rating-badge';
+      badge.textContent = `${(movie.score * 100).toFixed(1)}% match`;
+      const idLabel = document.createElement('small');
+      idLabel.textContent = `Movie #${movie.id}`;
+      top.append(badge, idLabel);
+
+      const h3 = document.createElement('h3');
+      if (movieDetailsEnabled) {
+        const link = document.createElement('a');
+        link.href = `/movie/${movie.id}`;
+        link.textContent = movie.title;
+        h3.append(link);
+      } else {
+        const span = document.createElement('span');
+        span.textContent = movie.title;
+        h3.append(span);
+      }
+
+      const reasons = document.createElement('p');
+      reasons.className = 'similar-reasons';
+      const strong = document.createElement('strong');
+      strong.textContent = 'Shared: ';
+      const shown = (movie.reasons || []).slice(0, 12);
+      reasons.append(strong, shown.join(' · ') + ((movie.reasons || []).length > 12 ? ' …' : ''));
+
+      const pivot = document.createElement('a');
+      pivot.className = 'similar-pivot';
+      const pivotParams = new URLSearchParams(weightParams);
+      pivotParams.set('movie_id', String(movie.id));
+      pivot.href = '/similar-movies?' + pivotParams.toString();
+      pivot.textContent = 'Find movies like this →';
+
+      card.append(top, h3, reasons, pivot);
+      grid.append(card);
+    }
+  };
+
+  const refreshRecommendations = async () => {
+    clearTimeout(timer);
+    controller?.abort();
+    const seq = ++sequence;
+    const weights = currentWeights();
+    const params = new URLSearchParams(new FormData(form));
+    history.replaceState(null, '', '/similar-movies?' + params.toString());
+    controller = new AbortController();
+    if (status) status.textContent = 'Updating matches…';
+    try {
+      const response = await fetch('/api/similar-movies/recommend?' + params.toString(), {signal: controller.signal});
+      const data = await response.json();
+      if (seq !== sequence) return;
+      if (!response.ok) {
+        if (status) status.textContent = Object.values(data.errors || {}).join(' ') || 'Could not update recommendations.';
+        return;
+      }
+      renderResults(data.results || [], weights);
+      if (status) status.textContent = '';
+    } catch (error) {
+      if (seq === sequence && error.name !== 'AbortError' && status) {
+        status.textContent = 'Update failed. Choose Apply weights to retry.';
+      }
+    }
+  };
+
+  for (const slider of sliders) {
+    slider.addEventListener('input', () => {
+      updateReadouts();
+      clearTimeout(timer);
+      timer = setTimeout(refreshRecommendations, 120);
+    });
+  }
+
+  for (const button of form.querySelectorAll('[data-weight-preset]')) {
+    button.addEventListener('click', () => {
+      const preset = PRESETS[button.dataset.weightPreset];
+      if (!preset) return;
+      for (const slider of sliders) {
+        const key = slider.dataset.weightSlider;
+        if (key in preset) slider.value = String(preset[key]);
+      }
+      updateReadouts();
+      refreshRecommendations();
+    });
+  }
+
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    updateReadouts();
+    refreshRecommendations();
+  });
+
+  updateReadouts();
 }

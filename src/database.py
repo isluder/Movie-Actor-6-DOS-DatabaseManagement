@@ -6,10 +6,10 @@ import uuid
 
 BASE_DIR = Path(__file__).resolve().parent
 DB_PATH = str(BASE_DIR / 'movies.db')
-SCHEMA_VERSION = '4'
+SCHEMA_VERSION = '5'
 SOURCES = {'movies': 'The Movies Dataset', 'tmdb': 'TMDB 5000', 'tmdb_api': 'TMDB Live API', 'demo': 'Demo', 'manual': 'Manual entries'}
 GEMS = dict(min_rating=7.4, min_votes=50, max_votes=4500, max_budget=35_000_000)
-CATALOG_TABLES = ['film_media','film_genres','cast_roles','film_values','catalog_genres','people','films','catalog_meta']
+CATALOG_TABLES = ['film_media','film_genres','film_directors','cast_roles','film_values','catalog_genres','people','films','catalog_meta']
 
 @contextmanager
 def connection(db_path=DB_PATH):
@@ -67,15 +67,41 @@ def cast_preview(c,movie_id,source):
     return out
 
 
-def suggestions(c, text):
+def director_preview(c,movie_id,source):
+    """Prefer the selected source's director credits, with each director shown once."""
+    rows=c.execute("""SELECT p.id,p.name FROM film_directors fd JOIN people p ON p.id=fd.director_id
+        WHERE fd.movie_id=?
+        ORDER BY (fd.source=?) DESC,
+                 CASE fd.source WHEN 'tmdb_api' THEN 1 WHEN 'manual' THEN 2 WHEN 'movies' THEN 3 WHEN 'tmdb' THEN 4 ELSE 5 END,
+                 fd.source,p.name,p.id""",(movie_id,source))
+    seen=set();out=[]
+    for row in rows:
+        if row['id'] not in seen:
+            seen.add(row['id']);out.append(dict(row))
+    return out
+
+
+def suggestions(c, text, kind=None):
     if not text.strip():
         return []
+    term = text.strip()
+    if kind == 'director':
+        return dictionaries(c.execute('''SELECT p.id,p.name,COUNT(DISTINCT fd.movie_id) movie_count
+            FROM people p JOIN film_directors fd ON fd.director_id=p.id
+            WHERE p.name LIKE ?
+            GROUP BY p.id ORDER BY (p.name LIKE ?) DESC,p.name,p.id LIMIT 20''',
+            ('%'+term+'%', term+'%')))
     # Prefix lookups use indexed names, substring matches remain supported.
-    return dictionaries(c.execute('''SELECT p.id,p.name,COUNT(DISTINCT cr.movie_id) movie_count
-        FROM people p LEFT JOIN cast_roles cr ON cr.actor_id=p.id
+    return dictionaries(c.execute('''SELECT p.id,p.name,
+        (SELECT COUNT(*) FROM (
+            SELECT movie_id FROM cast_roles cr WHERE cr.actor_id=p.id
+            UNION
+            SELECT movie_id FROM film_directors fd WHERE fd.director_id=p.id
+        )) movie_count
+        FROM people p
         WHERE p.name LIKE ?
-        GROUP BY p.id ORDER BY (p.name LIKE ?) DESC,p.name,p.id LIMIT 20''',
-        ('%'+text.strip()+'%',text.strip()+'%')))
+        ORDER BY (p.name LIKE ?) DESC,p.name,p.id LIMIT 20''',
+        ('%'+term+'%', term+'%')))
 
 # Ambiguous rows within one source remain visible for comparison, but do not
 # supply numerical values to filters, summaries or financial calculations.
@@ -137,6 +163,14 @@ def query_movies(c, page_type, f):
             cast_conditions.append('cr.role LIKE :character_pattern')
             p['character_pattern']='%'+f['character']+'%'
         conditions.append('EXISTS(SELECT 1 FROM cast_roles cr WHERE '+' AND '.join(cast_conditions)+')')
+    if f.get('director') or f.get('director_id'):
+        dir_conditions = ['fd.movie_id=m.id']
+        if f.get('director'):
+            dir_conditions.append('EXISTS(SELECT 1 FROM people p WHERE p.id=fd.director_id AND p.name LIKE :director_pattern)')
+            p['director_pattern'] = '%' + f['director'] + '%'
+        if f.get('director_id'):
+            dir_conditions.append('fd.director_id=:director_id')
+        conditions.append('EXISTS(SELECT 1 FROM film_directors fd WHERE ' + ' AND '.join(dir_conditions) + ')')
     if f.get('genre_id'):
         conditions.append('EXISTS(SELECT 1 FROM film_genres g WHERE g.movie_id=m.id AND g.genre_id=:genre_id)')
     numeric = page_type in ('gems','bombs') or any(f.get(k) is not None for k in ('min_rating','max_rating','min_budget'))
@@ -174,11 +208,13 @@ def query_movies(c, page_type, f):
         r['genres']=dictionaries(c.execute('''SELECT gt.id,gt.name FROM film_genres g JOIN catalog_genres gt ON gt.id=g.genre_id
             WHERE g.movie_id=? GROUP BY gt.id ORDER BY gt.name,gt.id''',(r['id'],)))
         r['cast_preview']=cast_preview(c,r['id'],f['source'])
+        r['directors']=director_preview(c,r['id'],f['source'])
     return dict(rows=rows,total=counts['total'],summary=counts,excluded=excluded,size=size,sql=sql)
 
 def stats(c, source):
     counts={name:c.execute('SELECT COUNT(*) FROM '+table).fetchone()[0]
             for name,table in [('movies','films'),('actors','people'),('roles','cast_roles'),('genres','catalog_genres')]}
+    counts['directors']=c.execute('SELECT COUNT(DISTINCT director_id) FROM film_directors').fetchone()[0]
     cte=metrics_cte(source)
     counts['gems']=c.execute(cte+'''SELECT COUNT(*) FROM metrics WHERE variants=1 AND vote_average>=7.4 AND vote_count BETWEEN 50 AND 4500 AND budget>0 AND budget<=35000000''',{'source':source}).fetchone()[0]
     counts['bombs']=c.execute(cte+'''SELECT COUNT(*) FROM metrics WHERE variants=1 AND budget>=10000000 AND revenue>0 AND revenue<budget''',{'source':source}).fetchone()[0]
@@ -193,6 +229,8 @@ def movie_detail(c, movie_id):
     d['values']=dictionaries(c.execute('SELECT * FROM film_values WHERE movie_id=? ORDER BY source,id',(movie_id,)))
     d['cast']=dictionaries(c.execute("""SELECT cr.*,p.name FROM cast_roles cr JOIN people p ON p.id=cr.actor_id
         WHERE movie_id=? ORDER BY cr.source,cr.credit_order,p.id""",(movie_id,)))
+    d['directors']=dictionaries(c.execute("""SELECT fd.*,p.name FROM film_directors fd JOIN people p ON p.id=fd.director_id
+        WHERE movie_id=? ORDER BY fd.source,p.name,p.id""",(movie_id,)))
     d['genres']=dictionaries(c.execute('SELECT g.*,gt.name FROM film_genres g JOIN catalog_genres gt ON g.genre_id=gt.id WHERE movie_id=? ORDER BY gt.name',(movie_id,)))
     return d
 
@@ -235,5 +273,11 @@ def add_manual_entry(c, entry):
             aid = min(0, c.execute('SELECT COALESCE(MIN(id),0) FROM people').fetchone()[0]) - 1
             c.execute('INSERT INTO people(id,name) VALUES(?,?)', (aid, actor['name']))
         c.execute("INSERT OR IGNORE INTO cast_roles VALUES(?,?,?,'manual',?)", (mid, aid, actor['role'], index))
+    for director in entry.get('directors', []):
+        did = director['director_id']
+        if did is None:
+            did = min(0, c.execute('SELECT COALESCE(MIN(id),0) FROM people').fetchone()[0]) - 1
+            c.execute('INSERT INTO people(id,name) VALUES(?,?)', (did, director['name']))
+        c.execute("INSERT OR IGNORE INTO film_directors VALUES(?,?,'manual')", (mid, did))
     bump_version(c)
     return mid

@@ -7,7 +7,7 @@ except ImportError:
     import database as db
     import validation as valid
 
-TABLES = {'movie': ('films', 'title'), 'actor': ('people', 'name'), 'genre': ('catalog_genres', 'name')}
+TABLES = {'movie': ('films', 'title'), 'actor': ('people', 'name'), 'director': ('people', 'name'), 'genre': ('catalog_genres', 'name')}
 
 
 def filters(raw, c):
@@ -16,8 +16,8 @@ def filters(raw, c):
          'q': raw.get('q', '').strip()[:200], 'role': raw.get('role', '').strip()[:200],
          'edge': raw.get('edge', 'both')}
     if f['source'] not in (*db.SOURCES,'both'):errors['source'] = 'Choose a listed source.'
-    if f['kind'] not in TABLES:errors['kind'] = 'Choose Movies, Actors, or Genres.'
-    if f['edge'] not in ('both', 'cast', 'genre'):errors['edge'] = 'Choose cast, genre, or both relationship types.'
+    if f['kind'] not in TABLES:errors['kind'] = 'Choose Movies, Actors, Directors, or Genres.'
+    if f['edge'] not in ('both', 'cast', 'director', 'genre'):errors['edge'] = 'Choose cast, director, genre, or all relationship types.'
     for field in ('budget', 'revenue'):
         for bound in ('min', 'max'):
             key = bound + '_' + field
@@ -56,11 +56,15 @@ def search(c, f):
           instr(lower(e.display_title),lower(:q))>0 OR instr(lower(e.title),lower(:q))>0 OR
           EXISTS(SELECT 1 FROM cast_roles cr JOIN people p ON p.id=cr.actor_id WHERE cr.movie_id=e.id AND (cr.source=:source OR :source=:combined) AND
            (instr(lower(p.name),lower(:q))>0 OR instr(lower(cr.role),lower(:q))>0)) OR
+          EXISTS(SELECT 1 FROM film_directors fd JOIN people p ON p.id=fd.director_id WHERE fd.movie_id=e.id AND (fd.source=:source OR :source=:combined) AND instr(lower(p.name),lower(:q))>0) OR
           EXISTS(SELECT 1 FROM film_genres g JOIN catalog_genres t ON t.id=g.genre_id WHERE g.movie_id=e.id AND (g.source=:source OR :source=:combined) AND instr(lower(t.name),lower(:q))>0)'''
     elif f['kind'] == 'actor':
         sql = '''SELECT p.id,p.name label FROM people p WHERE instr(lower(p.name),lower(:q))>0 AND EXISTS(
          SELECT 1 FROM cast_roles cr JOIN eligible e ON e.id=cr.movie_id WHERE cr.actor_id=p.id AND (cr.source=:source OR :source=:combined)
          AND instr(lower(cr.role),lower(:role))>0)'''
+    elif f['kind'] == 'director':
+        sql = '''SELECT p.id,p.name label FROM people p WHERE instr(lower(p.name),lower(:q))>0 AND EXISTS(
+         SELECT 1 FROM film_directors fd JOIN eligible e ON e.id=fd.movie_id WHERE fd.director_id=p.id AND (fd.source=:source OR :source=:combined))'''
     else:
         sql = '''SELECT t.id,t.name label FROM catalog_genres t WHERE instr(lower(t.name),lower(:q))>0 AND EXISTS(
          SELECT 1 FROM film_genres g JOIN eligible e ON e.id=g.movie_id WHERE g.genre_id=t.id AND (g.source=:source OR :source=:combined))'''
@@ -87,6 +91,8 @@ def suggestions(c, f, field):
             queries.append(('movie', "SELECT DISTINCT title label FROM eligible WHERE instr(lower(title),lower(:term))>0"))
         if f['kind'] in ('movie','actor'):
             queries.append(('actor', "SELECT DISTINCT p.name label FROM people p WHERE instr(lower(p.name),lower(:term))>0 AND EXISTS(SELECT 1 FROM cast_roles cr JOIN eligible e ON e.id=cr.movie_id WHERE cr.actor_id=p.id AND (cr.source=:source OR :source=:combined) AND instr(lower(cr.role),lower(:role))>0)"))
+        if f['kind'] in ('movie','director'):
+            queries.append(('director', "SELECT DISTINCT p.name label FROM people p WHERE instr(lower(p.name),lower(:term))>0 AND EXISTS(SELECT 1 FROM film_directors fd JOIN eligible e ON e.id=fd.movie_id WHERE fd.director_id=p.id AND (fd.source=:source OR :source=:combined))"))
         if f['kind'] in ('movie','genre'):
             queries.append(('genre', "SELECT DISTINCT t.name label FROM catalog_genres t WHERE instr(lower(t.name),lower(:term))>0 AND EXISTS(SELECT 1 FROM film_genres g JOIN eligible e ON e.id=g.movie_id WHERE g.genre_id=t.id AND (g.source=:source OR :source=:combined))"))
     items=[]
@@ -97,8 +103,8 @@ def suggestions(c, f, field):
 
 
 def parse_node(value):
-    if not isinstance(value,str) or not re.fullmatch(r'(movie|actor|genre):-?\d{1,19}', value):
-        raise valid.ValidationError({'node': 'Choose catalog movie, actor, or genre nodes.'})
+    if not isinstance(value,str) or not re.fullmatch(r'(movie|actor|director|genre):-?\d{1,19}', value):
+        raise valid.ValidationError({'node': 'Choose catalog movie, actor, director, or genre nodes.'})
     kind, number = value.split(':'); number=int(number)
     if abs(number)>9223372036854775807:raise valid.ValidationError({'node':'Invalid catalog ID.'})
     return kind, number
@@ -121,11 +127,14 @@ def view(c, f, node_ids, expand=None):
             queries=[]
             if f['edge'] in ('both','cast'):
                 queries.append("SELECT DISTINCT 'actor' kind,cr.actor_id id FROM cast_roles cr JOIN eligible e ON e.id=cr.movie_id WHERE cr.movie_id=:id AND (cr.source=:source OR :source=:combined) AND instr(lower(cr.role),lower(:role))>0")
+            if f['edge'] in ('both','director'):
+                queries.append("SELECT DISTINCT 'director' kind,fd.director_id id FROM film_directors fd JOIN eligible e ON e.id=fd.movie_id WHERE fd.movie_id=:id AND (fd.source=:source OR :source=:combined)")
             if f['edge'] in ('both','genre'):
                 queries.append("SELECT DISTINCT 'genre' kind,g.genre_id id FROM film_genres g JOIN eligible e ON e.id=g.movie_id WHERE g.movie_id=:id AND (g.source=:source OR :source=:combined)")
         else:
-            enabled = f['edge'] in ('both', 'cast' if kind=='actor' else 'genre')
-            table, column = ('cast_roles','actor_id') if kind=='actor' else ('film_genres','genre_id')
+            edge_kind = {'actor': 'cast', 'director': 'director', 'genre': 'genre'}[kind]
+            enabled = f['edge'] in ('both', edge_kind)
+            table, column = {'actor': ('cast_roles', 'actor_id'), 'director': ('film_directors', 'director_id'), 'genre': ('film_genres', 'genre_id')}[kind]
             role = ' AND instr(lower(link.role),lower(:role))>0' if kind=='actor' else ''
             queries=[f"SELECT DISTINCT 'movie' kind,e.id FROM eligible e JOIN {table} link ON e.id=link.movie_id WHERE link.{column}=:id AND (link.source=:source OR :source=:combined)"+role] if enabled else []
         if queries:
@@ -161,6 +170,13 @@ def view(c, f, node_ids, expand=None):
             for aid,roles in credits.items():
                 edges.append({'data':{'id':f'cast:{mid}:{aid}', 'source':f'actor:{aid}', 'target':f'movie:{mid}',
                                       'label':'acted in', 'kind':'cast', 'details':roles}})
+        if f['edge'] in ('both','director'):
+            directors=defaultdict(list)
+            for row in c.execute("SELECT director_id,source FROM film_directors WHERE movie_id=? AND (source=? OR ?='both') ORDER BY director_id,source",(mid,f['source'],f['source'])):
+                if f"director:{row['director_id']}" in ids:directors[row['director_id']].append(dict(row))
+            for did,records in directors.items():
+                edges.append({'data':{'id':f'director:{mid}:{did}','source':f'director:{did}','target':f'movie:{mid}',
+                                      'label':'directed','kind':'director','details':records}})
         if f['edge'] in ('both','genre'):
             memberships=defaultdict(list)
             for row in c.execute("SELECT genre_id,source FROM film_genres WHERE movie_id=? AND (source=? OR ?='both') ORDER BY genre_id,source",(mid,f['source'],f['source'])):

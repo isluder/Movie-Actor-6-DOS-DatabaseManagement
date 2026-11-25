@@ -11,16 +11,24 @@ except ImportError:
 _CACHE=OrderedDict()
 _LOCK=threading.Lock()
 
-def adjacency(c, path, source):
-    key=(str(path),db.version(c),source)
+def adjacency(c, path, source, network='all'):
+    key=(str(path),db.version(c),source,network)
     with _LOCK:
         if key in _CACHE:
             _CACHE.move_to_end(key);return _CACHE[key]
     a=defaultdict(list);m=defaultdict(list)
-    sql='SELECT DISTINCT cr.movie_id,cr.actor_id FROM cast_roles cr'
+    parts=[]
     params=[]
-    if source!='both':sql+=' WHERE cr.source=?';params=[source]
-    for mid,aid in c.execute(sql+' ORDER BY cr.movie_id,cr.actor_id',params):
+    if network in ('all','cast'):
+        q='SELECT DISTINCT cr.movie_id,cr.actor_id AS person_id FROM cast_roles cr'
+        if source!='both':q+=' WHERE cr.source=?';params.append(source)
+        parts.append(q)
+    if network in ('all','director'):
+        q='SELECT DISTINCT fd.movie_id,fd.director_id AS person_id FROM film_directors fd'
+        if source!='both':q+=' WHERE fd.source=?';params.append(source)
+        parts.append(q)
+    sql=' UNION '.join(parts)+' ORDER BY movie_id,person_id'
+    for mid,aid in c.execute(sql,params):
         a[aid].append(mid);m[mid].append(aid)
     with _LOCK:
         _CACHE[key]=(a,m)
@@ -49,11 +57,12 @@ def shortest(a,m,start,end,seconds=10):
     return 'no_path',[]
 
 def result(c,db_path,f):
-    a,m=adjacency(c,db_path,f['source'])
+    network=f.get('network','all')
+    a,m=adjacency(c,db_path,f['source'],network)
     status,path=shortest(a,m,f['start'],f['end'])
     report_row=c.execute("SELECT value FROM catalog_meta WHERE key='report'").fetchone()
     complete=json.loads(report_row[0]).get('cast_complete',False) if report_row else False
-    out={'status':status,'catalog_version':db.version(c),'source':f['source'],'depth':f['depth'],
+    out={'status':status,'catalog_version':db.version(c),'source':f['source'],'network':network,'depth':f['depth'],
          'cast_complete':complete,'degrees':(len(path)-1)//2 if path else None,'truncated':False,'nodes':[],'edges':[],'path':[]}
     if not path:return out
     nodes=set(path);path_edges=set()
@@ -79,11 +88,11 @@ def result(c,db_path,f):
     if len(ordered_pairs)>1000:out['truncated']=True
     pairs=set(ordered_pairs[:1000])
     nodes=set(path)|{('movie',mid) for mid,aid in pairs}|{('actor',aid) for mid,aid in pairs}
-    out.update(describe(c,a,nodes,pairs,path,f['source'],path_edges))
+    out.update(describe(c,a,nodes,pairs,path,f['source'],path_edges,network))
     return out
 
 
-def describe(c,a,nodes,pairs,path,source,path_edges):
+def describe(c,a,nodes,pairs,path,source,path_edges,network='all'):
     """One serializer for initial paths and incremental neighbor batches."""
     out={'nodes':[],'edges':[],'path':[]}
     movies={i for kind,i in nodes if kind=='movie'}
@@ -99,12 +108,20 @@ def describe(c,a,nodes,pairs,path,source,path_edges):
     by_movie=defaultdict(dict)
     if movies:
         placeholders=','.join('?' for _ in movies)
-        sql=f'SELECT cr.* FROM cast_roles cr WHERE movie_id IN ({placeholders})'
-        params=list(sorted(movies))
-        if source!='both':sql+=' AND source=?';params.append(source)
-        for r in c.execute(sql,params):
-            key=(r['movie_id'],r['actor_id'])
-            if key in pairs:by_movie[key][(r['source'],r['role'])]=True
+        if network in ('all','cast'):
+            sql=f'SELECT cr.* FROM cast_roles cr WHERE movie_id IN ({placeholders})'
+            params=list(sorted(movies))
+            if source!='both':sql+=' AND source=?';params.append(source)
+            for r in c.execute(sql,params):
+                key=(r['movie_id'],r['actor_id'])
+                if key in pairs:by_movie[key][(r['source'],r['role'])]=True
+        if network in ('all','director'):
+            sql=f'SELECT fd.* FROM film_directors fd WHERE movie_id IN ({placeholders})'
+            params=list(sorted(movies))
+            if source!='both':sql+=' AND source=?';params.append(source)
+            for r in c.execute(sql,params):
+                key=(r['movie_id'],r['director_id'])
+                if key in pairs:by_movie[key][(r['source'],'Director')]=True
     for mid,aid in sorted(pairs):
         details=[{'source':s,'role':r} for s,r in sorted(by_movie[(mid,aid)])]
         out['edges'].append({'data':{'id':f'cast:{mid}:{aid}','source':f'actor:{aid}','target':f'movie:{mid}',
@@ -114,16 +131,16 @@ def describe(c,a,nodes,pairs,path,source,path_edges):
     return out
 
 
-def expand(c,db_path,kind,entity_id,source,offset=0,limit=15):
+def expand(c,db_path,kind,entity_id,source,offset=0,limit=15,network='all'):
     """Return one page of immediate neighbors, not an entire co-star layer."""
-    a,m=adjacency(c,db_path,source)
+    a,m=adjacency(c,db_path,source,network)
     neighbors=a.get(entity_id,[]) if kind=='actor' else m.get(entity_id,[])
     selected=neighbors[offset:offset+limit]
     other_kind='movie' if kind=='actor' else 'actor'
     nodes={(kind,entity_id)}|{(other_kind,i) for i in selected}
     pairs={(i,entity_id) if kind=='actor' else (entity_id,i) for i in selected}
-    out=describe(c,a,nodes,pairs,[],source,set())
-    out.update(node=f'{kind}:{entity_id}',catalog_version=db.version(c),source=source,
+    out=describe(c,a,nodes,pairs,[],source,set(),network)
+    out.update(node=f'{kind}:{entity_id}',catalog_version=db.version(c),source=source,network=network,
                total=len(neighbors),offset=offset,next_offset=offset+len(selected),
                has_more=offset+len(selected)<len(neighbors))
     return out
@@ -179,21 +196,21 @@ def distance_distribution(a, m, start, total_actors, seconds=5):
                 elapsed_seconds=time.monotonic() - started)
 
 
-def actor_statistics(c, db_path, start, source):
+def actor_statistics(c, db_path, start, source, network='all'):
     """Bounded cache stores summaries, never an all-pairs distance matrix."""
     version = db.version(c)
-    key = (str(db_path), version, source, start)
+    key = (str(db_path), version, source, network, start)
     # Serialize cold traversals to avoid concurrent copies of expensive work.
     with _DISTANCE_LOCK:
         if key in _DISTANCE_CACHE:
             _DISTANCE_CACHE.move_to_end(key)
             return {**_DISTANCE_CACHE[key], 'cached': True}
-        a, m = adjacency(c, db_path, source)
+        a, m = adjacency(c, db_path, source, network)
         total = c.execute('SELECT COUNT(*) FROM people').fetchone()[0]
         out = distance_distribution(a, m, start, total)
         report = c.execute("SELECT value FROM catalog_meta WHERE key='report'").fetchone()
         out.update(start=start, actor_name=c.execute('SELECT name FROM people WHERE id=?', (start,)).fetchone()[0],
-                   source=source, catalog_version=version, cached=False, network_actors=len(a),
+                   source=source, network=network, catalog_version=version, cached=False, network_actors=len(a),
                    direct_movies=len(a.get(start, ())),
                    cast_complete=json.loads(report[0]).get('cast_complete', False) if report else False)
         if out['status'] == 'complete':

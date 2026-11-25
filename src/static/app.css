@@ -737,10 +737,8 @@ body{
 .site-menu > summary::-webkit-details-marker { display: none; }
 .site-menu > summary:focus-visible { outline: 2px solid var(--accent-gold); outline-offset: 3px; }
 .site-menu-items { position: absolute; right: 0; top: calc(100% + .65rem); width: 245px; max-width: calc(100vw - 2rem); padding: .45rem; background: var(--bg-card); border: 1px solid var(--border-color); border-radius: 12px; box-shadow: 0 12px 35px #0003; z-index: 110; }
-.site-menu-items > a, .site-menu-items > span, .site-menu-items > button { display: flex; align-items: center; justify-content: space-between; gap: .75rem; width: 100%; padding: .75rem .8rem; border: 0; border-radius: 7px; margin: 0!important; background: transparent; color: var(--text-primary); font: inherit; font-size: .9rem; text-align: left; }
+.site-menu-items > a, .site-menu-items > button { display: flex; align-items: center; justify-content: space-between; gap: .75rem; width: 100%; padding: .75rem .8rem; border: 0; border-radius: 7px; margin: 0!important; background: transparent; color: var(--text-primary); font: inherit; font-size: .9rem; text-align: left; }
 .site-menu-items > a:hover, .site-menu-items > button:hover, .site-menu-items > a:focus-visible, .site-menu-items > button:focus-visible, .site-menu-items > a[aria-current] { background: var(--bg-hover); }
-.site-menu-items > span { color: var(--text-secondary); }
-.site-menu-items small { font-size: .65rem; }
 .site-menu-items #theme-toggle { border-top: 1px solid var(--border-color); border-radius: 0 0 7px 7px; margin-top: .3rem!important; }
 .sql-editor, .manual-cast-row input { display: block; width: 100%; padding: .75rem; border: 1px solid var(--border-color); border-radius: 7px; background: var(--bg-secondary); color: var(--text-primary); }
 .sql-editor { resize: vertical; font: .9rem/1.6 ui-monospace, monospace; }
@@ -748,6 +746,7 @@ body{
 .genre-choices { display: flex; flex-wrap: wrap; gap: .25rem 1rem; }
 .genre-choices input { accent-color: var(--accent-gold); }
 .manual-cast-row { display: grid; grid-template-columns: 1fr 1.5fr 1.5fr auto; gap: .75rem; align-items: end; margin-bottom: 1rem; }
+.manual-director-row { grid-template-columns: 1fr 2fr auto; }
 .manual-cast-row label { margin: 0; font-size: .85rem; }
 .manual-cast-row .btn { margin-bottom: .1rem; }
 @media(max-width:720px) { .nav-actions { width: 100%; justify-content: space-between; }.nav-actions .nav-links { flex: 1; }.manual-cast-row { grid-template-columns: 1fr; padding-bottom: 1rem; border-bottom: 1px solid var(--border-color); } }
@@ -875,6 +874,46 @@ body{
 .movie-choice-empty { padding: 1rem 0; color: var(--text-secondary); }
 
 .similar-results-grid { margin-bottom: 0; }
+.similar-layout {
+  display: grid;
+  grid-template-columns: 310px minmax(0, 1fr);
+  gap: 1.25rem;
+  align-items: start;
+}
+.similar-weights-panel {
+  position: sticky;
+  top: 1.25rem;
+  margin-bottom: 0;
+}
+.similar-weights-panel .panel-header { margin-bottom: .9rem; }
+.similar-weights-panel .panel-title { font-size: 1.1rem; margin: .25rem 0; }
+.similar-weights-panel .panel-subtitle { font-size: .8rem; color: var(--text-secondary); line-height: 1.45; }
+.similar-weights-form { display: flex; flex-direction: column; gap: .95rem; margin-top: 0 !important; }
+.weight-control {
+  padding: .75rem .85rem;
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  background: var(--bg-secondary);
+}
+.weight-control-unavailable { opacity: .65; }
+.weight-control-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: .5rem;
+  margin-bottom: .35rem;
+}
+.weight-control-top label { margin: 0; font-weight: 600; font-size: .92rem; color: var(--text-primary); }
+.weight-readout { display: inline-flex; align-items: baseline; gap: .4rem; font-variant-numeric: tabular-nums; }
+.weight-readout output { font-weight: 700; color: var(--accent-gold); font-size: .95rem; }
+.weight-share { font-size: .74rem; color: var(--text-secondary); }
+.weight-desc { margin: .35rem 0 0; font-size: .76rem; line-height: 1.4; }
+.weight-presets { display: flex; flex-wrap: wrap; gap: .45rem; }
+.similar-weights-form .form-actions { margin-top: .15rem; }
+@media (max-width: 960px) {
+  .similar-layout { grid-template-columns: 1fr; }
+  .similar-weights-panel { position: static; }
+}
 .similar-card { display: flex; flex-direction: column; gap: .65rem; margin-bottom: 0; }
 .similar-card-top { display: flex; align-items: center; justify-content: space-between; gap: .5rem; }
 .similar-card h3 { margin: 0; font-size: 1.08rem; line-height: 1.35; }

@@ -49,7 +49,7 @@
     <form method="post" class="settings-form" data-busy-form>
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <input type="hidden" name="action" value="rebuild-similarity">
-      <p class="hint">Builds sparse TF–IDF vectors across all catalog titles, cast credits, and genres (~15 seconds for the full 45k-movie catalog).</p>
+      <p class="hint">Builds sparse TF–IDF vectors across all catalog titles, cast credits, directors, and genres (~15 seconds for the full catalog).</p>
       <div class="form-actions">
         <button class="btn btn-primary" type="submit" {% if not db_status.ready %}disabled{% endif %} data-busy-label="Rebuilding similarity index…">Rebuild similarity index</button>
         {% if features.similar_movies and sim_status.ready %}

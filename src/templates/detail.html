@@ -28,6 +28,10 @@
 
     <h1>{{ movie.title }}</h1>
     {% if media.tagline %}<p class="movie-tagline">“{{ media.tagline }}”</p>{% endif %}
+    {% if movie.directors %}
+      {% set unique_directors = movie.directors|map(attribute='name')|unique|list %}
+      <p class="cast-preview"><span>Directed by</span> {% for dname in unique_directors %}{% if not loop.first %} · {% endif %}{% if features.movie_search %}<a href="{{ url_for('index', director=dname) }}">{{ dname }}</a>{% else %}{{ dname }}{% endif %}{% endfor %}</p>
+    {% endif %}
 
     {% if media.overview %}
       <p class="movie-overview">{{ media.overview }}</p>
@@ -71,6 +75,17 @@
     <div class="detail-genres">{% for genre in movie.genres %}<span class="badge">{{ genre.name }} · {{ sources.get(genre.source, genre.source) }}</span>{% endfor %}</div>
   {% else %}
     <p class="hint">No genres recorded for this movie.</p>
+  {% endif %}
+</section>
+
+<section class="panel results-panel">
+  <h2>Directors</h2>
+  {% if movie.directors %}
+  <div class="table-responsive"><table><thead><tr><th>Director</th><th>Source</th></tr></thead><tbody>
+  {% for director in movie.directors %}<tr><td>{% if features.six_degrees %}<a href="{{ url_for('degrees', start=director.director_id) }}">{{ director.name }}</a>{% else %}{{ director.name }}{% endif %} <small>#{{ director.director_id }}</small></td><td>{{ sources.get(director.source, director.source) }}</td></tr>{% endfor %}
+  </tbody></table></div>
+  {% else %}
+  <p class="hint" role="status">No director records are available for this movie in the imported datasets.</p>
   {% endif %}
 </section>
 

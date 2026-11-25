@@ -47,15 +47,16 @@ def numeric(raw,key,errors,integer=False,minimum=0,maximum=None,default=None):
 
 def query(raw,page_type,c):
     errors={};f={}
-    for key in ('title','actor','character'):
+    for key in ('title','actor','character','director'):
         f[key]=str(raw.get(key,'')).strip()[:300]
     f['source']=raw.get('source','both')
     allowed=('both',*db.SOURCES)
     if f['source'] not in allowed:errors['source']='Choose an available data source.'
     f['page']=numeric(raw,'page',errors,True,1,1_000_000,1)
     f['actor_id']=numeric(raw,'actor_id',errors,True,-9223372036854775807)
+    f['director_id']=numeric(raw,'director_id',errors,True,-9223372036854775807)
     f['genre_id']=numeric(raw,'genre_id',errors,True,1)
-    for key,table in [('actor_id','people'),('genre_id','catalog_genres')]:
+    for key,table in [('actor_id','people'),('director_id','people'),('genre_id','catalog_genres')]:
         if f[key] is not None and not c.execute(f'SELECT 1 FROM {table} WHERE id=?',(f[key],)).fetchone():errors[key]='This selection is absent from the current catalog.'
     if page_type in SORT_FIELDS:
         field=raw.get('sort_by',SORT_FIELDS[page_type][0])
@@ -80,8 +81,10 @@ def query(raw,page_type,c):
     if page_type=='degrees':
         for key in ('start','end'):
             f[key]=numeric(raw,key,errors,True,-9223372036854775807)
-            if f[key] is not None and not c.execute('SELECT 1 FROM people WHERE id=?',(f[key],)).fetchone():errors[key]='Actor is absent from the current catalog. Choose another actor.'
+            if f[key] is not None and not c.execute('SELECT 1 FROM people WHERE id=?',(f[key],)).fetchone():errors[key]='Person is absent from the current catalog. Choose another actor or director.'
         f['depth']=numeric(raw,'depth',errors,True,0,3,0)
+        f['network']=raw.get('network','all')
+        if f['network'] not in ('all','cast','director'):errors['network']='Choose a listed connection network.'
     if errors:raise ValidationError(errors)
     return f
 
@@ -128,6 +131,25 @@ def manual_entry(raw, c):
         if aid and (actor_id is None or not c.execute('SELECT 1 FROM people WHERE id=?', (actor_id,)).fetchone()):
             errors[key] = 'That actor ID is absent from the catalog.'
         cast.append(dict(actor_id=actor_id, name=name, role=role or 'Unknown role'))
+    d_ids, d_names = (raw.getlist(key) for key in ('director_id', 'director_name'))
+    if len(d_ids) != len(d_names) or len(d_ids) > 50:
+        errors['directors'] = 'Use at most 50 complete director rows.'
+    directors = []
+    for index, (did, name) in enumerate(zip(d_ids, d_names), 1):
+        did, name = did.strip(), name.strip()
+        if not (did or name):
+            continue
+        key = f'director row {index}'
+        if bool(did) == bool(name):
+            errors[key] = 'Enter either an existing director ID or a new director name.'
+            continue
+        if len(name) > 300:
+            errors[key] = 'Use at most 300 characters for the director name.'
+            continue
+        director_id = numeric({'director': did}, 'director', errors, True, -9223372036854775807) if did else None
+        if did and (director_id is None or not c.execute('SELECT 1 FROM people WHERE id=?', (director_id,)).fetchone()):
+            errors[key] = 'That director ID is absent from the catalog.'
+        directors.append(dict(director_id=director_id, name=name))
     if errors:
         raise ValidationError(errors)
-    return dict(movie_id=movie_id, values=values, genre_ids=genre_ids, cast=cast)
+    return dict(movie_id=movie_id, values=values, genre_ids=genre_ids, cast=cast, directors=directors)

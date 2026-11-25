@@ -49,6 +49,13 @@ CREATE TABLE IF NOT EXISTS film_genres (
     PRIMARY KEY (movie_id, genre_id, source)
 );
 
+CREATE TABLE IF NOT EXISTS film_directors (
+    movie_id INTEGER NOT NULL REFERENCES films(id) ON DELETE CASCADE,
+    director_id INTEGER NOT NULL REFERENCES people(id) ON DELETE CASCADE,
+    source TEXT NOT NULL,
+    PRIMARY KEY (movie_id, director_id, source)
+);
+
 -- Current catalog version and one import summary, used for graph cache updates.
 CREATE TABLE IF NOT EXISTS catalog_meta (
     key TEXT PRIMARY KEY,
@@ -73,6 +80,8 @@ CREATE TABLE IF NOT EXISTS film_media (
 
 CREATE INDEX IF NOT EXISTS cast_by_actor ON cast_roles(actor_id, movie_id, source);
 CREATE INDEX IF NOT EXISTS cast_by_movie ON cast_roles(movie_id, source, actor_id);
+CREATE INDEX IF NOT EXISTS directors_by_person ON film_directors(director_id, movie_id, source);
+CREATE INDEX IF NOT EXISTS directors_by_movie ON film_directors(movie_id, source, director_id);
 CREATE INDEX IF NOT EXISTS values_by_source ON film_values(source, movie_id);
 CREATE INDEX IF NOT EXISTS genres_by_genre ON film_genres(genre_id, movie_id);
 CREATE INDEX IF NOT EXISTS people_by_name ON people(name COLLATE NOCASE);

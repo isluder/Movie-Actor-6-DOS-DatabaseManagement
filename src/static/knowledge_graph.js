@@ -9,8 +9,10 @@
   const cy=cytoscape({container:$('knowledge-canvas'),elements:[],layout:{name:'preset'},
     style:[{selector:'node',style:{label:'data(label)','background-color':'#6597d4',color:color(),'text-valign':'bottom','text-margin-y':7,'font-size':13,'text-wrap':'wrap','text-max-width':150}},
       {selector:'node[kind="movie"]',style:{shape:'diamond','background-color':'#e9b75f'}},
+      {selector:'node[kind="director"]',style:{shape:'pentagon','background-color':'#5ec2b7'}},
       {selector:'node[kind="genre"]',style:{shape:'hexagon','background-color':'#7cbb97'}},
       {selector:'edge',style:{label:'data(label)','curve-style':'bezier','target-arrow-shape':'triangle','line-color':'#8794ac','target-arrow-color':'#8794ac',color:color(),'font-size':11,'text-rotation':'autorotate'}},
+      {selector:'edge[kind="director"]',style:{'line-color':'#5ec2b7','target-arrow-color':'#5ec2b7'}},
       {selector:'edge[kind="genre"]',style:{'line-style':'dashed','line-color':'#7cbb97','target-arrow-color':'#7cbb97'}},
       {selector:':selected',style:{'border-width':3,'border-color':'#f5ba53','line-color':'#f5ba53','target-arrow-color':'#f5ba53'}}]});
   function resetSelection(){selected=null;$('kg-expand').disabled=true;$('kg-remove').disabled=true;$('kg-selected').textContent='Click a node or relationship to inspect its data.';}
@@ -23,7 +25,7 @@
       for(const v of data.values||[]){const p=document.createElement('p');const money=n=>n>0?'$'+n.toLocaleString():'Unknown';p.textContent=`${config.sources[v.source]||v.source}: ${v.title} · Budget ${money(v.budget)} · Revenue ${money(v.revenue)} · Rating ${v.vote_average??'Unknown'}`;$('kg-selected').append(p);}
       if(document.body?.dataset.movieDetails!=='disabled'){const link=document.createElement('a');link.href='/movie/'+data.id.split(':')[1];link.textContent='Open movie details →';$('kg-selected').append(link);}
     }
-    for(const record of data.details||[]){const p=document.createElement('p');p.textContent=(config.sources[record.source]||record.source)+(record.role?': '+record.role:': movie genre');$('kg-selected').append(p);}
+    for(const record of data.details||[]){const p=document.createElement('p');p.textContent=(config.sources[record.source]||record.source)+(record.role?': '+record.role:data.kind==='director'?': directed':': movie genre');$('kg-selected').append(p);}
     $('kg-expand').disabled=!item.isNode()||busy;$('kg-remove').disabled=busy;
   }
   function refreshList(){

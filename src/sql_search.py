@@ -68,6 +68,13 @@ JOIN films AS f ON f.id = cr.movie_id
 WHERE p.name LIKE '%Tom Hanks%'
 ORDER BY f.title, cr.source
 LIMIT 50;"""),
+    dict(label='Director credits', sql="""SELECT DISTINCT p.name AS director, f.title, fd.source
+FROM people AS p
+JOIN film_directors AS fd ON fd.director_id = p.id
+JOIN films AS f ON f.id = fd.movie_id
+WHERE p.name LIKE '%Christopher Nolan%'
+ORDER BY f.title, fd.source
+LIMIT 50;"""),
     dict(label='Source differences', sql="""SELECT a.movie_id, a.title,
        a.vote_average AS movies_rating, b.vote_average AS tmdb_rating,
        a.budget AS movies_budget, b.budget AS tmdb_budget,

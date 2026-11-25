@@ -242,7 +242,7 @@ with patch.object(Flask,'run',check):
             'box_office':['/bombs'], 'source_differences':['/source-differences'],
             'six_degrees':['/six-degrees','/api/connections','/api/actor-statistics'],
             'interactive_graph':['/api/neighborhood','/api/expand-node'],
-            'similar_movies':['/similar-movies','/api/similar-movies/suggestions'], 'sql_search':['/sql-search'],
+            'similar_movies':['/similar-movies','/api/similar-movies/suggestions','/api/similar-movies/recommend?movie_id=1'], 'sql_search':['/sql-search'],
             'manual_entry':['/manual-entry'], 'settings':['/settings','/api/settings/tmdb-sync-status'], 'knowledge_graph':['/knowledge-graph',
                 '/api/knowledge-graph/search','/api/knowledge-graph/view','/api/knowledge-graph/suggestions'],
         }
@@ -767,12 +767,16 @@ with patch.object(Flask,'run',check):
         page=client.get('/movie-search').data
         self.assertIn(b'id="site-menu"',page)
         self.assertIn(b'Navigation menu',page)
-        self.assertIn(b'Source Differences <small>Disabled</small>',page)
+        self.assertNotIn(b'Source Differences',page)
+        self.assertNotIn(b'Disabled',page)
         self.assertNotIn(b'href="/source-differences"',page)
         for url in ['/sql-search','/manual-entry']:
             self.assertEqual(client.get(url).status_code,200)
         self.assertEqual(page.count(b'href="/sql-search"'),1)
-        disabled=self.feature_app({'sql_search':False,'manual_entry':False}).test_client()
+        disabled=self.feature_app({'sql_search':False,'manual_entry':False,'knowledge_graph':False}).test_client()
+        disabled_page=disabled.get('/movie-search').data
+        for label in [b'SQL Search',b'Manual Entry',b'Build your own knowledge graph',b'Disabled']:
+            self.assertNotIn(label,disabled_page)
         for url in ['/sql-search','/manual-entry']:
             self.assertEqual(disabled.get(url).status_code,404)
             self.assertEqual(disabled.post(url).status_code,404)
@@ -1019,5 +1023,173 @@ with patch.object(Flask,'run',check):
         app=create_app(dict(TESTING=True,DATABASE=str(path),SECRET_KEY='test'))
         self.assertFalse(path.exists());self.assertEqual(app.test_client().get('/').status_code,503)
         self.assertFalse(path.exists())
+
+    def _build_director_catalog(self):
+        root = Path(self.temp_case.name) / 'director_csv'
+        root.mkdir()
+        for source, folder, movie_name, credits_name in [
+            ('tmdb', 'TMDB 5000 Movie Dataset', 'tmdb_5000_movies.csv', 'tmdb_5000_credits.csv'),
+            ('movies', 'The Movies Dataset', 'movies_metadata.csv', 'credits.csv'),
+        ]:
+            path = root / folder
+            path.mkdir()
+            movies = [
+                dict(id=101, title='Meet the Robinsons', budget=15000000, revenue=5000000, vote_average=7.8, vote_count=200,
+                     genres=json.dumps([dict(id=16, name='Animation'), dict(id=10751, name='Family')])),
+                dict(id=102, title='Meet the Deedles', budget=20000000, revenue=4000000, vote_average=6.1, vote_count=150,
+                     genres=json.dumps([dict(id=16, name='Animation'), dict(id=10751, name='Family')])),
+                dict(id=103, title='Chicken Little', budget=12000000, revenue=30000000, vote_average=7.6, vote_count=300,
+                     genres=json.dumps([dict(id=16, name='Animation'), dict(id=10751, name='Family')])),
+                dict(id=104, title='Solaris Odyssey', budget=10000000, revenue=25000000, vote_average=8.0, vote_count=500,
+                     genres=json.dumps([dict(id=18, name='Drama')])),
+            ]
+            with (path / movie_name).open('w', newline='') as f:
+                w = csv.DictWriter(f, fieldnames=list(movies[0]))
+                w.writeheader()
+                w.writerows(movies)
+            key = 'movie_id' if source == 'tmdb' else 'id'
+            credits_rows = [
+                (101, [(201, 'Lead Actor', 'Hero')], [{'id': 301, 'name': 'Jane Director', 'job': 'Director'}, {'id': 399, 'name': 'Ignored Producer', 'job': 'Producer'}]),
+                (102, [(202, 'Other Actor', 'Side')], [{'id': 302, 'name': 'Other Director', 'job': 'Director'}]),
+                (103, [(201, 'Lead Actor', 'Star')], [{'id': 301, 'name': 'Jane Director', 'job': 'Director'}]),
+                (104, [(203, 'Drama Actor', 'Captain')], [{'id': 301, 'name': 'Jane Director', 'job': 'Director'}]),
+            ]
+            with (path / credits_name).open('w', newline='') as f:
+                w = csv.DictWriter(f, fieldnames=[key, 'cast', 'crew'])
+                w.writeheader()
+                for mid, cast_list, crew_list in credits_rows:
+                    w.writerow({
+                        key: mid,
+                        'cast': json.dumps([dict(id=aid, name=aname, character=role) for aid, aname, role in cast_list]),
+                        'crew': json.dumps(crew_list),
+                    })
+        db_path = Path(self.temp_case.name) / 'director.db'
+        run_ingestion(root, 'both', db_path=db_path)
+        app = create_app(dict(
+            TESTING=True,
+            DATABASE=str(db_path),
+            DATA_DIR=str(root),
+            SECRET_KEY='test-secret',
+            FEATURE_CONFIG=str(self.feature_config),
+            TMDB_ENV_FILE=str(root / 'missing.env'),
+            TMDB_CACHE_DIR=str(self.temp_case.name),
+        ))
+        return db_path, app, app.test_client()
+
+    def test_directors_ingestion_listings_detail_and_weighted_similarity(self):
+        from src import similarity
+        db_path, app, client = self._build_director_catalog()
+        with db.connection(db_path) as c:
+            self.assertEqual(c.execute('SELECT COUNT(DISTINCT director_id) FROM film_directors').fetchone()[0], 2)
+            self.assertFalse(c.execute('SELECT 1 FROM people WHERE id=399').fetchone())
+            self.assertEqual(db.stats(c, 'both')['directors'], 2)
+
+        detail = client.get('/movie/101')
+        self.assertEqual(detail.status_code, 200)
+        self.assertIn(b'Jane Director', detail.data)
+        self.assertIn(b'Directed by', detail.data)
+
+        for path in ['/movie-search?director=Jane', '/hidden-gems?director=Jane', '/bombs?director=Jane']:
+            page = client.get(path)
+            self.assertEqual(page.status_code, 200)
+            self.assertIn(b'Jane Director', page.data)
+            self.assertIn(b'Meet the Robinsons', page.data)
+        self.assertNotIn(b'Meet the Deedles', client.get('/movie-search?director=Jane').data)
+
+        dir_suggestions = client.get('/api/actors?q=Jane&kind=director').json['actors']
+        self.assertEqual([d['id'] for d in dir_suggestions], [301])
+
+        self.assertEqual(similarity.build(db_path), 4)
+        # Default weights (Genre=4, Cast=3, Director=3, Title=1) rank Chicken Little (103) above Meet the Deedles (102).
+        rec_default = client.get('/api/similar-movies/recommend?movie_id=101').json
+        self.assertEqual(rec_default['results'][0]['id'], 103)
+        self.assertTrue(any('Dir. Jane Director' in r for r in rec_default['results'][0]['reasons']))
+
+        # Emphasizing only Title (w_title=5, others=0) puts Meet the Deedles (102) first.
+        rec_title = client.get('/api/similar-movies/recommend?movie_id=101&w_genre=0&w_actor=0&w_director=0&w_title=5').json
+        self.assertEqual([r['id'] for r in rec_title['results']], [102])
+
+        # Emphasizing only Director (w_director=5, others=0) connects 101 to 103 and 104 via Jane Director.
+        rec_dir = client.get('/api/similar-movies/recommend?movie_id=101&w_genre=0&w_actor=0&w_director=5&w_title=0').json
+        self.assertEqual({r['id'] for r in rec_dir['results']}, {103, 104})
+
+        page = client.get('/similar-movies?movie_id=101')
+        self.assertEqual(page.status_code, 200)
+        self.assertIn(b'id="similar-weights-form"', page.data)
+        self.assertIn(b'data-weight-slider="director"', page.data)
+
+        for bad in ['w_title=-1', 'w_genre=10', 'w_actor=NaN']:
+            self.assertEqual(client.get('/api/similar-movies/recommend?movie_id=101&' + bad).status_code, 400)
+
+    def test_directors_in_knowledge_graph_degrees_manual_and_tmdb(self):
+        from src import tmdb_api
+        db_path, app, client = self._build_director_catalog()
+
+        # Knowledge graph: director search, suggestions, expansion, and edge filtering.
+        kg = '/api/knowledge-graph/'
+        found = client.get(kg + 'search?kind=director&q=Jane').json
+        self.assertEqual([r['id'] for r in found['results']], ['director:301'])
+        sug = client.get(kg + 'suggestions?kind=movie&q=Jane').json['suggestions']
+        self.assertIn({'kind': 'director', 'value': 'Jane Director'}, sug)
+        view_movie = client.get(kg + 'view?node=movie:101&expand=movie:101').json
+        self.assertIn('director:301', {n['data']['id'] for n in view_movie['nodes']})
+        self.assertIn('director', {e['data']['kind'] for e in view_movie['edges']})
+        view_dir = client.get(kg + 'view?node=director:301&expand=director:301&edge=director').json
+        self.assertEqual({n['data']['id'] for n in view_dir['nodes']}, {'director:301', 'movie:101', 'movie:103', 'movie:104'})
+
+        # Six Degrees: Drama Actor (203) connects to Lead Actor (201) via Jane Director (301) when network=all, not cast-only.
+        deg_all = client.get('/api/connections?start=203&end=201').json
+        self.assertEqual((deg_all['status'], deg_all['degrees']), ('found', 2))
+        self.assertEqual([x['entity_id'] for x in deg_all['path']], [203, 104, 301, 101, 201])
+        deg_cast = client.get('/api/connections?start=203&end=201&network=cast').json
+        self.assertEqual(deg_cast['status'], 'no_path')
+        deg_dir = client.get('/api/connections?start=301&end=301&network=director').json
+        self.assertEqual(deg_dir['status'], 'same_actor')
+        stats_dir = client.get('/api/actor-statistics?start=301&network=director').json
+        self.assertEqual(stats_dir['direct_movies'], 3)
+
+        # Manual Entry with director.
+        client.get('/manual-entry')
+        with client.session_transaction() as sess:
+            token = sess['csrf']
+        resp = client.post('/manual-entry', data={
+            'csrf_token': token, 'title': 'Manual Director Film',
+            'director_id': ['301', ''], 'director_name': ['', 'New Manual Director'],
+        })
+        self.assertEqual(resp.status_code, 303)
+        detail_html = client.get(resp.location).data
+        self.assertIn(b'Jane Director', detail_html)
+        self.assertIn(b'New Manual Director', detail_html)
+        self.assertEqual(client.post('/manual-entry', data={
+            'csrf_token': token, 'title': 'Bad Dir', 'director_id': ['999999'], 'director_name': [''],
+        }).status_code, 400)
+
+        # TMDB API normalization, cache persistence, and director backfill.
+        cache_dir = Path(self.temp_case.name) / 'tmdb_cache_dir'
+        creds = {'read_token': 'demo', 'api_key': None}
+        payload = {
+            'id': 888001, 'title': 'API Directed Film', 'budget': 1000, 'revenue': 2000,
+            'vote_average': 7.5, 'vote_count': 100, 'genres': [{'id': 18, 'name': 'Drama'}],
+            'credits': {
+                'cast': [{'id': 201, 'name': 'Lead Actor', 'character': 'Lead', 'order': 0}],
+                'crew': [{'id': 901, 'name': 'API Director', 'job': 'Director'}, {'id': 902, 'name': 'Writer', 'job': 'Writer'}],
+            },
+            'videos': {'results': []},
+        }
+        with db.connection(db_path) as c:
+            movie_norm, _ = tmdb_api.enrich_movie(c, cache_dir, 888001, creds, include_values=True, include_credits=True, fetcher=lambda *a, **kw: payload)
+            self.assertEqual(movie_norm['directors'], [{'id': 901, 'name': 'API Director'}])
+            self.assertTrue(c.execute("SELECT 1 FROM film_directors WHERE movie_id=888001 AND director_id=901 AND source='tmdb_api'").fetchone())
+        # Insert an un-credited tmdb_api row and test backfill_directors.
+        with db.connection(db_path) as c:
+            c.execute("INSERT INTO films(id,title) VALUES(888002,'Missing Director Film')")
+            c.execute("INSERT INTO film_values(movie_id,source,title,vote_count,signature) VALUES(888002,'tmdb_api','Missing Director Film',50,'sig')")
+        summary = tmdb_api.backfill_directors(
+            db_path, cache_dir, creds, limit=10,
+            fetcher=lambda mid, *a, **kw: {**payload, 'id': int(mid), 'title': 'Missing Director Film'},
+        )
+        self.assertEqual(summary['updated'], 1)
+        with db.connection(db_path) as c:
+            self.assertTrue(c.execute("SELECT 1 FROM film_directors WHERE movie_id=888002 AND director_id=901 AND source='tmdb_api'").fetchone())
 
 if __name__=='__main__':unittest.main()

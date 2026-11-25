@@ -27,7 +27,7 @@ FEEDS = ('popular', 'now_playing', 'top_rated', 'upcoming')
 CACHE_FIELDNAMES = [
     'id', 'title', 'budget', 'revenue', 'vote_average', 'vote_count', 'genres',
     'overview', 'tagline', 'release_date', 'runtime', 'imdb_id', 'poster_path',
-    'backdrop_path', 'homepage', 'trailer_key', 'cast', 'include_in_values', 'updated_at',
+    'backdrop_path', 'homepage', 'trailer_key', 'cast', 'directors', 'include_in_values', 'updated_at',
 ]
 _CACHE_LOCK = threading.Lock()
 
@@ -239,6 +239,23 @@ def normalize_movie_payload(payload):
             credit_order = idx
         cast.append({'id': aid, 'name': name, 'character': role, 'order': credit_order})
 
+    directors = []
+    seen_directors = set()
+    for member in (payload.get('credits') or {}).get('crew') or []:
+        if not isinstance(member, dict):
+            continue
+        if clean_text(member.get('job'), 100) != 'Director':
+            continue
+        try:
+            did = int(member.get('id'))
+            name = clean_text(member.get('name'), 300)
+            if did <= 0 or not name or did in seen_directors:
+                continue
+        except (TypeError, ValueError):
+            continue
+        seen_directors.add(did)
+        directors.append({'id': did, 'name': name})
+
     now = datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
     return {
         'id': mid,
@@ -249,6 +266,7 @@ def normalize_movie_payload(payload):
         'vote_count': non_neg_int(payload.get('vote_count')),
         'genres': genres,
         'cast': cast,
+        'directors': directors,
         'overview': clean_text(payload.get('overview'), 5000),
         'tagline': clean_text(payload.get('tagline'), 500),
         'release_date': clean_release_date(payload.get('release_date')),
@@ -348,6 +366,10 @@ def apply_api_values(c, movie):
         c.execute('INSERT OR IGNORE INTO people(id,name) VALUES(?,?)', (member['id'], member['name']))
         c.execute("INSERT OR IGNORE INTO cast_roles(movie_id,actor_id,role,source,credit_order) VALUES(?,?,?,'tmdb_api',?)",
                   (mid, member['id'], member['character'], member.get('order', 0)))
+    for director in movie.get('directors') or []:
+        c.execute('INSERT OR IGNORE INTO people(id,name) VALUES(?,?)', (director['id'], director['name']))
+        c.execute("INSERT OR IGNORE INTO film_directors(movie_id,director_id,source) VALUES(?,?,'tmdb_api')",
+                  (mid, director['id']))
     return not existed
 
 
@@ -384,6 +406,7 @@ def save_cache_entries(cache_dir, entries):
                 'homepage': entry.get('homepage') or '',
                 'trailer_key': entry.get('trailer_key') or '',
                 'cast': json.dumps(entry.get('cast') or [], ensure_ascii=False) if entry.get('cast') else prev.get('cast', '[]'),
+                'directors': json.dumps(entry.get('directors') or [], ensure_ascii=False) if entry.get('directors') else prev.get('directors', '[]'),
                 'include_in_values': '1' if (entry.get('include_in_values') or prev.get('include_in_values') == '1') else '0',
                 'updated_at': entry.get('updated_at') or prev.get('updated_at') or '',
             }
@@ -441,6 +464,58 @@ def batch_enrich(db_path, cache_dir, credentials, limit=25, include_values=True,
         if enriched and include_values:
             db.bump_version(c)
     return {'requested': len(movie_ids), 'enriched': enriched, 'failed': failed, 'errors': errors}
+
+
+def backfill_directors(db_path, cache_dir, credentials, limit=250, workers=8, fetcher=None):
+    """Fetch credits for TMDB-API-cached movies that do not yet have director records."""
+    limit = max(1, min(int(limit), 5000))
+    workers = max(1, min(int(workers), 12))
+    with db.connection(db_path) as c:
+        rows = c.execute('''
+            SELECT fv.movie_id
+            FROM film_values fv
+            LEFT JOIN film_directors fd ON fd.movie_id = fv.movie_id
+            WHERE fv.source = 'tmdb_api' AND fv.movie_id > 0 AND fd.movie_id IS NULL
+            GROUP BY fv.movie_id
+            ORDER BY MAX(COALESCE(fv.vote_count, 0)) DESC, fv.movie_id
+            LIMIT ?
+        ''', (limit,)).fetchall()
+        movie_ids = [r[0] for r in rows]
+    if not movie_ids:
+        return {'requested': 0, 'updated': 0, 'failed': 0, 'errors': []}
+    fetch_fn = fetcher or fetch_movie
+    updated = 0
+    failed = 0
+    errors = []
+    cache_entries = []
+
+    def fetch_one(mid):
+        try:
+            raw = fetch_fn(mid, credentials, include_credits=True)
+            movie = normalize_movie_payload(raw)
+            movie['include_in_values'] = True
+            return mid, movie, None
+        except TmdbApiError as exc:
+            return mid, None, str(exc)
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        results = [future.result() for future in as_completed([pool.submit(fetch_one, mid) for mid in movie_ids])]
+
+    with db.connection(db_path) as c:
+        for mid, movie, err in results:
+            if movie is not None:
+                apply_api_values(c, movie)
+                upsert_media(c, movie['id'], movie, 'tmdb_api', prefer_new=True)
+                cache_entries.append(movie)
+                updated += 1
+            else:
+                failed += 1
+                if len(errors) < 5:
+                    errors.append(f'#{mid}: {err}')
+        if updated:
+            db.bump_version(c)
+    save_cache_entries(cache_dir, cache_entries)
+    return {'requested': len(movie_ids), 'updated': updated, 'failed': failed, 'errors': errors}
 
 
 def import_feed(db_path, cache_dir, credentials, feed='popular', pages=1, fetcher=None, list_fetcher=None):
