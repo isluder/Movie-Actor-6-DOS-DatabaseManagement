@@ -1,0 +1,10 @@
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: movie-actor-app:latest
+    ports:
+      - "127.0.0.1:${PORT:-5001}:5001"
+    volumes:
+      - .:/app

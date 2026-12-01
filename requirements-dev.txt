@@ -1,2 +1,0 @@
--r src/requirements.txt
-# Tests use Python standard-library unittest.
