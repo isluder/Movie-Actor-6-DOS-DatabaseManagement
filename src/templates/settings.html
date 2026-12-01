@@ -5,13 +5,74 @@
   <div>
     <p class="eyebrow">Catalog administration</p>
     <h1>Settings</h1>
-    <p class="page-intro">Inspect catalog health, sync movie details and releases from TMDB, rebuild the SQLite movie database, and rebuild the movie similarity index.</p>
+    <p class="page-intro">Inspect catalog health, rebuild the SQLite movie database or similarity index, and sync movie details and new releases from TMDB.</p>
   </div>
 </header>
 
 {% if error %}<p class="alert alert-error" role="alert">{{ error }}</p>{% endif %}
 
 <div class="settings-grid">
+  <section class="panel results-panel settings-card">
+    <div class="results-heading">
+      <div>
+        <p class="eyebrow">SQLite Catalog</p>
+        <h2>Database</h2>
+      </div>
+      {% if db_status.ready %}
+        <span class="status-pill status-ready">Ready</span>
+      {% else %}
+        <span class="status-pill status-missing">{{ 'Uninitialized' if db_status.exists else 'Missing' }}</span>
+      {% endif %}
+    </div>
+
+    <div class="settings-details">
+      {% if db_status.ready %}
+        <p>The catalog database is active and serving queries{% if db_status.coverage and db_status.coverage.min_year %} (releases <strong>{{ db_status.coverage.min_year }}–{{ db_status.coverage.max_year }}</strong>){% endif %}. Rebuilding stages and validates a fresh database, backs up the current file to <code>src/backups/</code>, and swaps it atomically while re-importing <code>tmdb_api_cache.csv</code> for CSV datasets.</p>
+      {% else %}
+        <p>The catalog database has not been initialized yet. Choose a dataset below to import the movie catalog from <code>CSV-Files/</code>.</p>
+      {% endif %}
+
+      <dl class="settings-meta">
+        <div><dt>Movies</dt><dd>{{ '{:,}'.format(db_status.counts.movies) if db_status.counts else '—' }}</dd></div>
+        <div><dt>Actors</dt><dd>{{ '{:,}'.format(db_status.counts.actors) if db_status.counts else '—' }}</dd></div>
+        <div><dt>Cast roles</dt><dd>{{ '{:,}'.format(db_status.counts.roles) if db_status.counts else '—' }}</dd></div>
+        <div><dt>Directors</dt><dd>{{ '{:,}'.format(db_status.counts.directors) if db_status.counts else '—' }}</dd></div>
+        <div><dt>Release span</dt><dd>{{ (db_status.coverage.min_year|string ~ '–' ~ db_status.coverage.max_year|string) if db_status.coverage and db_status.coverage.min_year else '—' }}</dd></div>
+        <div><dt>Catalog version</dt><dd><code>{{ db_status.version[:12] if db_status.version != 'uninitialized' else 'uninitialized' }}</code></dd></div>
+      </dl>
+    </div>
+
+    <form method="post" class="settings-form" data-busy-form>
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="action" value="rebuild-database">
+
+      <div class="form-group">
+        <label for="settings-dataset">Dataset source</label>
+        <select id="settings-dataset" name="dataset">
+          <option value="both" selected>Both datasets (The Movies Dataset + TMDB 5000 + TMDB cache)</option>
+          <option value="movies">The Movies Dataset only (+ TMDB cache)</option>
+          <option value="tmdb">TMDB 5000 only (+ TMDB cache)</option>
+          <option value="demo">Demo sample dataset</option>
+        </select>
+      </div>
+
+      <label class="checkbox-item settings-check">
+        <input type="checkbox" name="rebuild_similarity" value="yes" checked>
+        <span>Also rebuild the similarity index after rebuilding the database</span>
+      </label>
+
+      <label class="checkbox-item settings-check">
+        <input type="checkbox" name="confirm" value="yes" required>
+        <span>Back up and replace the current database (replaces any manual entries)</span>
+      </label>
+
+      <div class="form-actions">
+        <button class="btn btn-primary" type="submit" data-busy-label="Rebuilding database…">Rebuild database</button>
+      </div>
+      <p class="hint settings-busy-status" role="status" aria-live="polite"></p>
+    </form>
+  </section>
+
   <section class="panel results-panel settings-card">
     <div class="results-heading">
       <div>
@@ -63,7 +124,7 @@
   <section class="panel results-panel settings-card">
     <div class="results-heading">
       <div>
-        <p class="eyebrow">Live Metadata & Releases</p>
+        <p class="eyebrow">Live Metadata &amp; Feeds</p>
         <h2>TMDB API Sync</h2>
       </div>
       {% if tmdb_status.configured %}
@@ -75,9 +136,9 @@
 
     <div class="settings-details">
       {% if tmdb_status.configured %}
-        <p>Credentials detected. Viewing a movie page automatically caches its poster, trailer, and details; you can also sync batches here. All API fetches are saved to <code>tmdb_api_cache.csv</code> so database rebuilds preserve them.</p>
+        <p>Credentials detected. Viewing a movie page automatically caches its poster, trailer, and details; you can also enrich uncached catalog movies or import live TMDB feeds here. All API fetches save to <code>tmdb_api_cache.csv</code>.</p>
       {% else %}
-        <p>Paste your free TMDB Read Access Token or API Key into <code>.env</code> (<code>TMDB_READ_TOKEN=...</code> or <code>TMDB_API_KEY=...</code>) to fetch trailers, updated posters, and newer movies.</p>
+        <p>Paste your free TMDB Read Access Token or API Key into <code>.env</code> (<code>TMDB_READ_TOKEN=...</code> or <code>TMDB_API_KEY=...</code>) to fetch trailers, updated posters, and new releases.</p>
       {% endif %}
 
       <dl class="settings-meta">
@@ -150,7 +211,7 @@
   <section class="panel results-panel settings-card">
     <div class="results-heading">
       <div>
-        <p class="eyebrow">Catch Up 2018–2026</p>
+        <p class="eyebrow">Release Year Sync</p>
         <h2>Year-by-Year Discovery</h2>
       </div>
       <span id="tmdb-discover-pill" class="status-pill {{ 'status-warn' if job.state == 'running' else 'status-ready' if job.state == 'completed' else 'status-missing' if job.state == 'failed' else 'source-pill' }}">
@@ -159,7 +220,15 @@
     </div>
 
     <div class="settings-details">
-      <p>The base CSV catalog starts in <strong>1874</strong> and tapers off after <strong>2017</strong>. Run a background job here to scan TMDB year by year, import cast, genres, ratings, posters, IMDb links, and trailers, and save everything to <code>tmdb_api_cache.csv</code>.</p>
+      {% if db_status.ready and db_status.coverage and db_status.coverage.min_year %}
+        {% if db_status.coverage.max_year <= 2017 %}
+          <p>Catalog releases currently span <strong>{{ db_status.coverage.min_year }}–{{ db_status.coverage.max_year }}</strong>. Run a background job here to scan TMDB year by year, import cast, directors, genres, ratings, posters, IMDb links, and trailers, and save everything to <code>tmdb_api_cache.csv</code>.</p>
+        {% else %}
+          <p>Catalog releases currently span <strong>{{ db_status.coverage.min_year }}–{{ db_status.coverage.max_year }}</strong>{% if db_status.coverage.latest_date %} (latest: <code>{{ db_status.coverage.latest_date }}</code>){% endif %}, with <strong>{{ '{:,}'.format(tmdb_status.cache.rows) }}</strong> cached TMDB records. Run a background job to pull new releases or backfill any year range—including cast, directors, genres, ratings, posters, IMDb links, and trailers—into <code>tmdb_api_cache.csv</code>.</p>
+        {% endif %}
+      {% else %}
+        <p>Run a background job to scan TMDB by release year, import cast, directors, genres, ratings, posters, IMDb links, and trailers, and save everything to <code>tmdb_api_cache.csv</code>.</p>
+      {% endif %}
     </div>
 
     <div class="discover-progress-box" id="tmdb-discover-box" data-sync-state="{{ job.state }}" {% if job.state == 'idle' %}hidden{% endif %}>
@@ -182,11 +251,11 @@
       <div class="settings-inline-fields">
         <div class="form-group">
           <label for="discover-from-year">From year</label>
-          <input id="discover-from-year" name="from_year" type="number" min="1870" max="2030" value="2018" required>
+          <input id="discover-from-year" name="from_year" type="number" min="1870" max="{{ tmdb_status.max_year_limit }}" value="{{ tmdb_status.default_from_year }}" required>
         </div>
         <div class="form-group">
           <label for="discover-to-year">To year</label>
-          <input id="discover-to-year" name="to_year" type="number" min="1870" max="2030" value="2026" required>
+          <input id="discover-to-year" name="to_year" type="number" min="1870" max="{{ tmdb_status.max_year_limit }}" value="{{ tmdb_status.default_to_year }}" required>
         </div>
         <div class="form-group">
           <label for="discover-min-votes">Minimum votes</label>
@@ -222,65 +291,6 @@
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <input type="hidden" name="action" value="tmdb-discover-cancel">
       <button class="btn btn-danger btn-sm" type="submit">Stop background sync</button>
-    </form>
-  </section>
-
-  <section class="panel results-panel settings-card">
-    <div class="results-heading">
-      <div>
-        <p class="eyebrow">SQLite Catalog</p>
-        <h2>Database</h2>
-      </div>
-      {% if db_status.ready %}
-        <span class="status-pill status-ready">Ready</span>
-      {% else %}
-        <span class="status-pill status-missing">{{ 'Uninitialized' if db_status.exists else 'Missing' }}</span>
-      {% endif %}
-    </div>
-
-    <div class="settings-details">
-      {% if db_status.ready %}
-        <p>The catalog database is initialized and serving queries. Rebuilding stages and validates a fresh database, backs up the current file to <code>src/backups/</code>, and swaps it atomically while preserving <code>tmdb_api_cache.csv</code>.</p>
-      {% else %}
-        <p>The catalog database has not been initialized yet. Choose a dataset below to import the movie catalog from <code>CSV-Files/</code>.</p>
-      {% endif %}
-
-      <dl class="settings-meta">
-        <div><dt>Movies</dt><dd>{{ '{:,}'.format(db_status.counts.movies) if db_status.counts else '—' }}</dd></div>
-        <div><dt>Actors</dt><dd>{{ '{:,}'.format(db_status.counts.actors) if db_status.counts else '—' }}</dd></div>
-        <div><dt>Cast roles</dt><dd>{{ '{:,}'.format(db_status.counts.roles) if db_status.counts else '—' }}</dd></div>
-        <div><dt>Catalog version</dt><dd><code>{{ db_status.version[:12] if db_status.version != 'uninitialized' else 'uninitialized' }}</code></dd></div>
-      </dl>
-    </div>
-
-    <form method="post" class="settings-form" data-busy-form>
-      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-      <input type="hidden" name="action" value="rebuild-database">
-
-      <div class="form-group">
-        <label for="settings-dataset">Dataset source</label>
-        <select id="settings-dataset" name="dataset">
-          <option value="both" selected>Both datasets (The Movies Dataset + TMDB 5000)</option>
-          <option value="movies">The Movies Dataset only</option>
-          <option value="tmdb">TMDB 5000 only</option>
-          <option value="demo">Demo sample dataset</option>
-        </select>
-      </div>
-
-      <label class="checkbox-item settings-check">
-        <input type="checkbox" name="rebuild_similarity" value="yes" checked>
-        <span>Also rebuild the similarity index after rebuilding the database</span>
-      </label>
-
-      <label class="checkbox-item settings-check">
-        <input type="checkbox" name="confirm" value="yes" required>
-        <span>Back up and replace the current database (replaces any manual entries)</span>
-      </label>
-
-      <div class="form-actions">
-        <button class="btn btn-primary" type="submit" data-busy-label="Rebuilding database…">Rebuild database</button>
-      </div>
-      <p class="hint settings-busy-status" role="status" aria-live="polite"></p>
     </form>
   </section>
 </div>

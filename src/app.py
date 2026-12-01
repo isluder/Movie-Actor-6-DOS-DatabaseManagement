@@ -408,18 +408,20 @@ def create_app(config=None):
                 elif not (creds['read_token'] or creds['api_key']):
                     error = 'Add your TMDB API Read Access Token or API Key to .env first.'
                 else:
+                    current_year = datetime.now(timezone.utc).year
+                    max_allowed_year = max(2030, current_year + 5)
                     try:
-                        from_year = int(request.form.get('from_year', '2018'))
-                        to_year = int(request.form.get('to_year', '2026'))
+                        from_year = int(request.form.get('from_year', str(current_year)))
+                        to_year = int(request.form.get('to_year', str(current_year)))
                         min_votes = int(request.form.get('min_votes', '50'))
                         raw_max = request.form.get('max_per_year', '').strip()
                         max_per_year = int(raw_max) if raw_max else None
-                        if not (1870 <= from_year <= to_year <= 2030) or not (0 <= min_votes <= 100000):
+                        if not (1870 <= from_year <= to_year <= max_allowed_year) or not (0 <= min_votes <= 100000):
                             raise ValueError()
                         if max_per_year is not None and not (1 <= max_per_year <= 10000):
                             raise ValueError()
                     except ValueError:
-                        error = 'Enter a valid year range (1870–2030), minimum votes (≥0), and optional per-year cap.'
+                        error = f'Enter a valid year range (1870–{max_allowed_year}), minimum votes (≥0), and optional per-year cap.'
                     else:
                         started = tmdb_api.JOB_MANAGER.start(
                             str(app.config['DATABASE']),
@@ -443,7 +445,14 @@ def create_app(config=None):
             else:
                 error = 'Choose a valid settings action.'
 
-        db_status = dict(ready=g.ready, exists=Path(app.config['DATABASE']).exists(), version=g.version, counts=None, report=None)
+        db_status = dict(
+            ready=g.ready,
+            exists=Path(app.config['DATABASE']).exists(),
+            version=g.version,
+            counts=None,
+            coverage=None,
+            report=None,
+        )
         media_counts = {'with_media': 0, 'with_poster': 0, 'with_imdb': 0, 'with_trailer': 0, 'api_enriched': 0}
         if g.ready:
             with connected() as c:
@@ -453,6 +462,17 @@ def create_app(config=None):
                     'directors': c.execute('SELECT COUNT(DISTINCT director_id) FROM film_directors').fetchone()[0],
                     'roles': c.execute('SELECT COUNT(*) FROM cast_roles').fetchone()[0],
                     'genres': c.execute('SELECT COUNT(*) FROM catalog_genres').fetchone()[0],
+                }
+                coverage_row = c.execute('''SELECT
+                    MIN(CASE WHEN release_date GLOB '[0-9][0-9][0-9][0-9]*' THEN CAST(substr(release_date, 1, 4) AS INTEGER) END) min_year,
+                    MAX(CASE WHEN release_date GLOB '[0-9][0-9][0-9][0-9]*' THEN CAST(substr(release_date, 1, 4) AS INTEGER) END) max_year,
+                    MAX(CASE WHEN release_date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]' THEN release_date END) latest_date
+                    FROM film_media
+                    WHERE release_date IS NOT NULL AND release_date != '' ''').fetchone()
+                db_status['coverage'] = {
+                    'min_year': coverage_row['min_year'],
+                    'max_year': coverage_row['max_year'],
+                    'latest_date': coverage_row['latest_date'],
                 }
                 media_row = c.execute('''SELECT COUNT(*) total,
                     SUM(poster_path IS NOT NULL) posters,
@@ -479,12 +499,23 @@ def create_app(config=None):
         else:
             sim_status['updated_display'] = None
         sim_status['size_mb'] = round(sim_status['size_bytes'] / (1024 * 1024), 2) if sim_status['size_bytes'] else 0
+        current_year = datetime.now(timezone.utc).year
+        max_catalog_year = (db_status['coverage'] or {}).get('max_year')
+        if max_catalog_year and max_catalog_year <= 2017:
+            default_from_year = min(max_catalog_year + 1, current_year)
+        elif max_catalog_year:
+            default_from_year = min(max_catalog_year, current_year)
+        else:
+            default_from_year = current_year
         tmdb_status = dict(
             configured=tmdb_api.has_credentials(app.config['TMDB_ENV_FILE']),
             cache=tmdb_api.cache_summary(tmdb_cache_dir()),
             coverage=media_counts,
             feeds=tmdb_api.FEEDS,
             discover_job=tmdb_api.JOB_MANAGER.status(str(app.config['DATABASE'])),
+            default_from_year=default_from_year,
+            default_to_year=current_year,
+            max_year_limit=max(2030, current_year + 5),
         )
         return render_template('settings.html', db_status=db_status, sim_status=sim_status,
                                tmdb_status=tmdb_status, csrf_token=session['csrf'], error=error), 400 if error else 200

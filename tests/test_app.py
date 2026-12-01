@@ -104,6 +104,12 @@ class AppTest(unittest.TestCase):
         settings_page=self.client.get('/settings')
         self.assertEqual(settings_page.status_code,200)
         self.assertIn(b'Not built',settings_page.data)
+        settings_text=settings_page.data.decode()
+        self.assertLess(settings_text.index('<h2>Database</h2>'),settings_text.index('<h2>Similarity Index</h2>'))
+        self.assertLess(settings_text.index('<h2>Similarity Index</h2>'),settings_text.index('<h2>TMDB API Sync</h2>'))
+        self.assertLess(settings_text.index('<h2>TMDB API Sync</h2>'),settings_text.index('<h2>Year-by-Year Discovery</h2>'))
+        self.assertNotIn('Catch Up 2018',settings_text)
+        self.assertNotIn('tapers off after',settings_text)
         self.assertEqual(self.client.post('/settings',data={'action':'rebuild-similarity'}).status_code,400)
         with self.client.session_transaction() as session:token=session['csrf']
         rebuilt_sim=self.client.post('/settings',data={'csrf_token':token,'action':'rebuild-similarity'})
@@ -1017,6 +1023,9 @@ with patch.object(Flask,'run',check):
                 time.sleep(0.05)
             self.assertEqual(st['state'], 'completed')
             self.assertEqual(st['skipped_cached'], 3)
+        refreshed_settings = client.get('/settings').data.decode()
+        self.assertIn('1995–2024', refreshed_settings)
+        self.assertIn('2024-05-01', refreshed_settings)
 
     def test_factory_does_not_initialize_database(self):
         path=Path(self.temp_case.name)/'nonexistent.db'
