@@ -36,7 +36,7 @@
     {% if media.overview %}
       <p class="movie-overview">{{ media.overview }}</p>
     {% else %}
-      <p class="hint">No plot summary is stored for this movie yet.</p>
+      <p class="hint">No plot summary stored.</p>
     {% endif %}
 
     <div class="movie-hero-actions">
@@ -75,7 +75,7 @@
   {% if movie.genres %}
     <div class="detail-genres">{% for genre in movie.genres %}<span class="badge">{{ genre.name }} · {{ sources.get(genre.source, genre.source) }}</span>{% endfor %}</div>
   {% else %}
-    <p class="hint">No genres recorded for this movie.</p>
+    <p class="hint">No genres recorded.</p>
   {% endif %}
 </section>
 
@@ -86,7 +86,7 @@
   {% for director in movie.directors %}<tr><td>{% if features.six_degrees %}<a href="{{ url_for('degrees', start=director.director_id) }}">{{ director.name }}</a>{% else %}{{ director.name }}{% endif %} <small>#{{ director.director_id }}</small></td><td>{{ sources.get(director.source, director.source) }}</td></tr>{% endfor %}
   </tbody></table></div>
   {% else %}
-  <p class="hint" role="status">No director records are available for this movie in the imported datasets.</p>
+  <p class="hint" role="status">No director records are available.</p>
   {% endif %}
 </section>
 
@@ -97,7 +97,7 @@
   {% for cast in movie.cast %}<tr><td>{% if features.six_degrees %}<a href="{{ url_for('degrees', start=cast.actor_id) }}">{{ cast.name }}</a>{% else %}{{ cast.name }}{% endif %} <small>#{{ cast.actor_id }}</small></td><td>{{ cast.role }}</td><td>{{ sources.get(cast.source, cast.source) }}</td></tr>{% endfor %}
   </tbody></table></div>
   {% else %}
-  <p class="hint" role="status">No cast or role records are available for this movie in the imported datasets.</p>
+  <p class="hint" role="status">No cast or role records are available.</p>
   {% endif %}
 </section>
 {% endblock %}

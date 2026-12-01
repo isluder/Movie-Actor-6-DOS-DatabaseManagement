@@ -42,6 +42,24 @@ if (siteMenu) {
     }
   });
 }
+
+document.addEventListener('toggle', event => {
+  if (event.target.matches?.('details.info-tip') && event.target.open) {
+    for (const tip of document.querySelectorAll('details.info-tip[open]')) {
+      if (tip !== event.target) tip.open = false;
+    }
+  }
+}, true);
+document.addEventListener('click', event => {
+  for (const tip of document.querySelectorAll('details.info-tip[open]')) {
+    if (!tip.contains(event.target)) tip.open = false;
+  }
+});
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape') {
+    for (const tip of document.querySelectorAll('details.info-tip[open]')) tip.open = false;
+  }
+});
 const castRows = document.getElementById('manual-cast-rows');
 if (castRows) {
   document.getElementById('add-cast-row').addEventListener('click', () => {
@@ -318,7 +336,7 @@ if (similarWorkbench) {
       if (synced) synced.value = String(val);
     }
     if (methodology) {
-      methodology.textContent = `Weighted group cosine similarity across genres (${weights.genre}), cast (${weights.actor}), directors (${weights.director}), and title words (${weights.title}). Rare shared features count more. Source records are combined and deduplicated for matching.`;
+      methodology.textContent = `Weights: genres ${weights.genre} · cast ${weights.actor} · directors ${weights.director} · title ${weights.title}.`;
     }
   };
 
@@ -475,7 +493,7 @@ if (manualForm) {
     if (deleteHint) {
       deleteHint.textContent = isValidId
         ? `Ready to remove Movie #${rawId}.`
-        : 'Load or enter an existing movie ID above to enable deletion.';
+        : 'Enter or load a movie ID above first.';
     }
     if (deleteTargetLabel) {
       if (isValidId && titleLabel) {
@@ -605,7 +623,7 @@ if (manualForm) {
     if (editBanner) editBanner.hidden = true;
     if (editBannerText) editBannerText.textContent = '';
     if (saveButton) saveButton.textContent = 'Save entry';
-    if (lookupStatus) lookupStatus.textContent = 'Leave unknown numbers blank. Type an existing movie ID or choose a title from autocomplete to populate all properties for editing.';
+    if (lookupStatus) lookupStatus.textContent = '';
     formDirty = false;
     closeSuggestions();
     syncDeleteState('');

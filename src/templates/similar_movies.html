@@ -1,15 +1,14 @@
 {% extends 'base.html' %}{% import 'macros.html' as m with context %}
 {% block title %}Similar Movies | Film Reel-ational Data{% endblock %}
 {% block content %}
-<header class="page-heading"><div><p class="eyebrow">Follow your taste</p><h1>Similar Movies</h1><p class="page-intro">Start with a movie you know. Find films connected by genres, actors, directors, and title words.</p></div></header>
+<header class="page-heading">
+  <div class="compact-heading">
+    <h1>Similar Movies</h1>
+    {{ m.info('Pick a starting movie to find films connected by genres, actors, directors, and title words.') }}
+  </div>
+</header>
 
 <form method="get" class="panel search-panel similar-search-panel" id="similar-search-form">
-  <div class="panel-header">
-    <div>
-      <h2 class="panel-title">Find a movie by title</h2>
-      <p class="panel-subtitle">Type at least 2 characters to pick from matching titles, or search the catalog.</p>
-    </div>
-  </div>
   {% for group in ['genre', 'actor', 'director', 'title'] %}
     <input type="hidden" name="w_{{ group }}" value="{{ weights[group] }}" data-sync-weight="{{ group }}">
   {% endfor %}
@@ -17,7 +16,7 @@
     <div class="movie-picker">
       <label class="sr-only" for="similar-query">Movie title</label>
       <input id="similar-query" name="q" type="text" value="{{ query }}" maxlength="200" autocomplete="off"
-             placeholder="Try Toy Story, Inception, or The Matrix" required
+             placeholder="Search a movie (e.g. Toy Story, Inception, The Matrix)…" required
              data-movie-autocomplete="similar-suggestions"
              role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="similar-suggestions">
       <div class="autocomplete-options" id="similar-suggestions" role="listbox" aria-label="Matching movie titles" hidden></div>
@@ -33,12 +32,11 @@
 <section class="panel similar-status-panel">
   <div class="results-heading">
     <div>
-      <p class="eyebrow">Index status</p>
       <h2>The similarity index is not ready</h2>
     </div>
     {% if features.settings %}<a class="btn btn-primary" href="{{ url_for('settings') }}">Open Settings to rebuild →</a>{% endif %}
   </div>
-  <p>The catalog has changed since the similarity index was built, or the index has not been built yet. Rebuild the similarity index to compute recommendations for the current catalog.</p>
+  <p>Rebuild the similarity index in Settings to generate recommendations for the current catalog.</p>
 </section>
 {% endif %}
 
@@ -46,7 +44,6 @@
 <section class="panel results-panel">
   <div class="results-heading">
     <div>
-      <p class="eyebrow">Matching titles</p>
       <h2>Choose your starting movie</h2>
     </div>
     <span class="source-pill">{{ choices|length }}{% if choices|length == 30 %}+{% endif %} matches</span>
@@ -54,9 +51,9 @@
   <ul class="movie-choices">{% for movie in choices %}
     <li><a class="movie-choice-link" href="{{ url_for('similar_movies', movie_id=movie.id, q=query, w_genre=weights.genre, w_actor=weights.actor, w_director=weights.director, w_title=weights.title) }}"><span class="movie-choice-title">{{ movie.title }}</span><small class="movie-choice-id">Movie #{{ movie.id }}</small></a></li>
   {% else %}
-    <li class="movie-choice-empty">No titles match “{{ query }}”. Try a shorter title.</li>
+    <li class="movie-choice-empty">No titles match “{{ query }}”.</li>
   {% endfor %}</ul>
-  {% if choices|length == 30 %}<p class="hint">Showing the first 30 matches. Keep typing above or refine the title to narrow the list.</p>{% endif %}
+  {% if choices|length == 30 %}<p class="hint">Showing the first 30 matches. Keep typing above to narrow the list.</p>{% endif %}
 </section>
 {% endif %}
 
@@ -64,21 +61,20 @@
 <div class="similar-layout" id="similar-workbench" data-movie-id="{{ selected.id }}" data-movie-details="{{ 'enabled' if features.movie_details else 'disabled' }}">
   <aside class="panel similar-weights-panel">
     <div class="panel-header">
-      <div>
-        <p class="eyebrow">Match tuning</p>
+      <div class="compact-heading">
         <h2 class="panel-title">Category weights</h2>
-        <p class="panel-subtitle">Scale how much each category drives recommendations. Set any category to 0 to ignore it.</p>
+        {{ m.info('Adjust how strongly each category drives recommendations. Set any slider to 0 to ignore it.') }}
       </div>
     </div>
     <form method="get" id="similar-weights-form" class="similar-weights-form">
       <input type="hidden" name="movie_id" value="{{ selected.id }}">
       {% if query %}<input type="hidden" name="q" value="{{ query }}">{% endif %}
       {% set active_groups = selected.groups if selected.groups is defined else ['genre', 'actor', 'director', 'title'] %}
-      {% for key, label, desc in [
-        ('genre', 'Genres', 'Shared genres like Animation, Sci-Fi, or Drama'),
-        ('actor', 'Actors / Cast', 'Shared cast members across source records'),
-        ('director', 'Directors', 'Films from the same director(s)'),
-        ('title', 'Title words', 'Shared words in the movie title')
+      {% for key, label in [
+        ('genre', 'Genres'),
+        ('actor', 'Actors / Cast'),
+        ('director', 'Directors'),
+        ('title', 'Title words')
       ] %}
         {% set available = key in active_groups %}
         <div class="weight-control {% if not available %}weight-control-unavailable{% endif %}">
@@ -90,7 +86,7 @@
             </span>
           </div>
           <input type="range" id="w-{{ key }}" name="w_{{ key }}" min="0" max="{{ '%g'|format(max_weight) }}" step="0.5" value="{{ '%g'|format(weights[key]) }}" data-weight-slider="{{ key }}">
-          <p class="hint weight-desc">{{ desc }}{% if not available %} (not recorded for this film){% endif %}</p>
+          {% if not available %}<p class="hint weight-desc">Not recorded for this film</p>{% endif %}
         </div>
       {% endfor %}
       <div class="weight-presets">
@@ -107,14 +103,16 @@
   <section class="panel results-panel">
     <div class="results-heading">
       <div>
-        <p class="eyebrow">Weighted cosine similarity</p>
         <h2>Movies like {{ m.movie_link(selected.id, selected.title, '') }}</h2>
       </div>
       <span class="source-pill" id="similar-count-pill">{{ results|length }} similar films</span>
     </div>
-    <p class="hint similar-methodology" id="similar-methodology">
-      Weighted group cosine similarity across genres ({{ '%g'|format(weights.genre) }}), cast ({{ '%g'|format(weights.actor) }}), directors ({{ '%g'|format(weights.director) }}), and title words ({{ '%g'|format(weights.title) }}). Rare shared features count more. Source records are combined and deduplicated for matching.
-    </p>
+    <div class="similar-methodology-row">
+      <p class="hint similar-methodology" id="similar-methodology">
+        Weights: genres {{ '%g'|format(weights.genre) }} · cast {{ '%g'|format(weights.actor) }} · directors {{ '%g'|format(weights.director) }} · title {{ '%g'|format(weights.title) }}.
+      </p>
+      {{ m.info('Uses weighted TF–IDF cosine similarity across combined, deduplicated source records. Rare shared features count more.') }}
+    </div>
     <div class="feature-grid similar-results-grid" id="similar-results-grid">{% for movie in results %}
       <article class="panel similar-card">
         <div class="similar-card-top">

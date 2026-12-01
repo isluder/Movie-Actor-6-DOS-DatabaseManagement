@@ -1,3 +1,4 @@
+{% macro info(text,label='More information',align='left') %}<details class="info-tip{% if align=='right' %} info-tip-right{% endif %}"><summary class="info-tip-btn" aria-label="{{ label }}" title="{{ label }}">i</summary><div class="info-tip-popover" role="note">{{ text }}</div></details>{% endmacro %}
 {% macro movie_link(id,label,class='') %}{% if features.movie_details %}<a class="{{ class }}" href="{{ url_for('movie_detail',movie_id=id) }}">{{ label }}</a>{% else %}<span class="{{ class }}">{{ label }}</span>{% endif %}{% endmacro %}
 {% macro input(name,label,values,type='text',placeholder='') %}<div class="form-group"><label for="{{ name }}">{{ label }}</label><input id="{{ name }}" name="{{ name }}" type="{{ type }}" value="{{ values.get(name,'') if values.get(name) is not none else '' }}" placeholder="{{ placeholder }}" {% if type=='number' %}step="any"{% endif %}></div>{% endmacro %}
 {% macro errors(items) %}{% if items %}<div class="alert alert-error" role="alert"><ul>{% for field,message in items.items() %}<li><strong>{{ field|replace('_',' ') }}:</strong> {{ message }}</li>{% endfor %}</ul></div>{% endif %}{% endmacro %}
@@ -11,7 +12,7 @@
 
 {% macro dashboard(data) %}
 <section class="dashboard dashboard-{{ data.page }}" aria-label="Dashboard statistics">
-<div class="dashboard-heading"><p class="eyebrow">At a glance <span>· Click any card to customize</span></p><button type="button" class="text-button" id="dashboard-reset">Reset cards</button></div>
+<div class="dashboard-heading"><p class="eyebrow">At a glance {{ info('Click any card to customize. Choices stay in this browser.','Dashboard help') }}</p><button type="button" class="text-button" id="dashboard-reset">Reset cards</button></div>
 <div class="stats-grid dashboard-grid">
 {% for key in data.defaults %}{% set metric=data.metrics|selectattr('id','equalto',key)|first %}
 <button type="button" class="stat-card stat-card-editable tone-{{ metric.tone }}" data-stat-slot="{{ loop.index0 }}" aria-haspopup="dialog" aria-controls="stat-dialog" aria-label="Customize {{ metric.label }} statistic">
@@ -22,11 +23,11 @@
 <p id="dashboard-message" class="sr-only" role="status"></p>
 </section>
 <dialog id="stat-dialog" aria-labelledby="stat-dialog-title" aria-describedby="stat-dialog-help"><form id="stat-dialog-form">
-<div class="panel-header"><h2 id="stat-dialog-title">Make this card yours</h2><button class="dialog-close" type="button" id="stat-dialog-close" aria-label="Close customization">×</button></div>
-<p id="stat-dialog-help" class="hint">Choose what this card shows. Your choices are saved in this browser.</p>
+<div class="panel-header"><h2 id="stat-dialog-title">Customize card</h2><button class="dialog-close" type="button" id="stat-dialog-close" aria-label="Close customization">×</button></div>
+<p id="stat-dialog-help" class="hint">Saved in this browser.</p>
 <label for="stat-metric">Statistic</label><select id="stat-metric" name="metric">{% for metric in data.metrics %}<option value="{{ metric.id }}">{{ metric.label }}</option>{% endfor %}</select>
 <div class="stat-preview"><strong id="stat-preview-value"></strong><span id="stat-preview-scope"></span><p id="stat-preview-description"></p></div>
-<div class="form-actions"><button class="btn btn-primary" type="submit">Use this statistic</button><button class="btn btn-secondary" type="button" id="stat-dialog-reset">Restore default</button></div>
+<div class="form-actions"><button class="btn btn-primary" type="submit">Apply</button><button class="btn btn-secondary" type="button" id="stat-dialog-reset">Default</button></div>
 </form></dialog>
 <script id="dashboard-data" type="application/json">{{ data|tojson }}</script><script defer src="{{ url_for('static',filename='dashboard.js') }}"></script>
 {% endmacro %}

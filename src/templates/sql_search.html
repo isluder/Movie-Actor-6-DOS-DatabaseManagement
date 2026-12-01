@@ -1,7 +1,23 @@
-{% extends 'base.html' %}{% block content %}
-<header class="page-heading"><div><p class="eyebrow">Explore the catalog</p><h1>SQL Search</h1><p class="page-intro">Run a SQL query to view the catalog. Queries cannot change data.</p></div></header>
+{% extends 'base.html' %}{% import 'macros.html' as m with context %}
+{% block content %}
+<header class="page-heading">
+  <div class="compact-heading">
+    <h1>SQL Search</h1>
+    {{ m.info('Run one read-only SELECT query at a time. Shows up to 500 rows; cells truncate at 2,000 characters.') }}
+  </div>
+</header>
 {% if error %}<div class="alert alert-error" role="alert">{{ error }}</div>{% endif %}
-<form method="post" class="panel"><div class="sql-examples"><h2>Start with an example</h2><p class="hint">Choose a query to put it in the editor, then change any names, filters, or limits before running it.</p><div class="sql-example-buttons">{% for example in examples %}<button type="button" class="btn btn-secondary btn-sm" data-sql-example="{{ loop.index0 }}">{{ example.label }}</button>{% endfor %}</div><p class="hint" id="sql-example-status" role="status" aria-live="polite"></p></div><script id="sql-examples" type="application/json">{{ examples|tojson }}</script><label for="sql">SQL query</label><textarea id="sql" name="sql" class="sql-editor" rows="8" maxlength="20000" spellcheck="false" required>{{ sql }}</textarea><p class="hint">One SELECT query at a time. Shows up to 500 rows; long cell values are shortened to 2,000 characters.</p><div class="form-actions"><button class="btn btn-primary">Run query</button></div></form>
-<details class="panel"><summary>Table reference</summary>{% for table in schema %}<h2>{{ table.name }}</h2><pre>{{ table.sql }}</pre>{% endfor %}</details>
-{% if result is not none %}<section class="panel"><h2>Results</h2><p>{{ result.rows|length }} rows shown{% if result.truncated %} · More rows available. Add filters or LIMIT/OFFSET to explore them.{% endif %}</p><div class="table-responsive"><table><thead><tr>{% for column in result.columns %}<th>{{ column }}</th>{% endfor %}</tr></thead><tbody>{% for row in result.rows %}<tr>{% for value in row %}<td class="sql-cell">{% if value is none %}<span class="hint">NULL</span>{% else %}{{ value }}{% endif %}</td>{% endfor %}</tr>{% else %}<tr><td colspan="{{ result.columns|length }}">No matching rows.</td></tr>{% endfor %}</tbody></table></div></section>{% endif %}
+<form method="post" class="panel">
+  <details class="sql-examples-box">
+    <summary>Example queries</summary>
+    <div class="sql-example-buttons">{% for example in examples %}<button type="button" class="btn btn-secondary btn-sm" data-sql-example="{{ loop.index0 }}">{{ example.label }}</button>{% endfor %}</div>
+    <p class="hint" id="sql-example-status" role="status" aria-live="polite"></p>
+  </details>
+  <script id="sql-examples" type="application/json">{{ examples|tojson }}</script>
+  <label for="sql">SQL query</label>
+  <textarea id="sql" name="sql" class="sql-editor" rows="8" maxlength="20000" spellcheck="false" required>{{ sql }}</textarea>
+  <div class="form-actions"><button class="btn btn-primary">Run query</button></div>
+</form>
+<details class="panel collapsible-panel"><summary class="collapsible-summary"><span class="collapsible-summary-title">Table reference</span><span class="collapsible-summary-right"></span></summary><div class="collapsible-body">{% for table in schema %}<h2>{{ table.name }}</h2><pre>{{ table.sql }}</pre>{% endfor %}</div></details>
+{% if result is not none %}<section class="panel"><h2>Results</h2><p>{{ result.rows|length }} rows shown{% if result.truncated %} · More rows available (add filters or LIMIT/OFFSET).{% endif %}</p><div class="table-responsive"><table><thead><tr>{% for column in result.columns %}<th>{{ column }}</th>{% endfor %}</tr></thead><tbody>{% for row in result.rows %}<tr>{% for value in row %}<td class="sql-cell">{% if value is none %}<span class="hint">NULL</span>{% else %}{{ value }}{% endif %}</td>{% endfor %}</tr>{% else %}<tr><td colspan="{{ result.columns|length }}">No matching rows.</td></tr>{% endfor %}</tbody></table></div></section>{% endif %}
 {% endblock %}

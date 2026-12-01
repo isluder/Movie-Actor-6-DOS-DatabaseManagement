@@ -1073,3 +1073,138 @@ body{
   .movie-poster-col { max-width: 210px; }
   .settings-inline-fields { grid-template-columns: 1fr; }
 }
+
+/* Info tip popovers and collapsible dropdown panels */
+.info-tip {
+  position: relative;
+  display: inline-block;
+  vertical-align: middle;
+  margin-left: .35rem;
+}
+.info-tip-btn {
+  list-style: none;
+  display: inline-grid;
+  place-items: center;
+  width: 1.2rem;
+  height: 1.2rem;
+  border-radius: 999px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-secondary);
+  color: var(--text-secondary);
+  font-size: .7rem;
+  font-weight: 700;
+  font-style: normal;
+  line-height: 1;
+  cursor: pointer;
+  user-select: none;
+  text-transform: none;
+  letter-spacing: 0;
+  transition: border-color .15s ease, color .15s ease;
+}
+.info-tip-btn::-webkit-details-marker { display: none; }
+.info-tip-btn:hover,
+.info-tip[open] > .info-tip-btn {
+  border-color: var(--accent-gold);
+  color: var(--accent-gold);
+}
+.info-tip-btn:focus-visible {
+  outline: 2px solid var(--accent-gold);
+  outline-offset: 2px;
+}
+.info-tip-popover {
+  position: absolute;
+  left: 0;
+  top: calc(100% + .4rem);
+  width: min(320px, calc(100vw - 2.5rem));
+  padding: .7rem .85rem;
+  border-radius: 10px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-card);
+  color: var(--text-secondary);
+  font-size: .8rem;
+  font-weight: 400;
+  line-height: 1.5;
+  text-transform: none;
+  letter-spacing: 0;
+  white-space: normal;
+  box-shadow: 0 14px 32px rgba(0, 0, 0, .28);
+  z-index: 120;
+}
+.info-tip-right .info-tip-popover { left: auto; right: 0; }
+[data-theme="light"] .info-tip-popover { box-shadow: 0 12px 28px rgba(29, 41, 61, .16); }
+
+.collapsible-panel > summary.collapsible-summary {
+  list-style: none;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .85rem;
+  user-select: none;
+}
+.collapsible-panel > summary.collapsible-summary::-webkit-details-marker { display: none; }
+.collapsible-summary-main { display: flex; flex-direction: column; gap: .15rem; min-width: 0; }
+.collapsible-summary-title { font-size: 1.15rem; font-weight: 700; color: var(--text-primary); }
+.collapsible-summary-right { display: inline-flex; align-items: center; gap: .6rem; flex-shrink: 0; }
+.collapsible-summary-right::after {
+  content: '▸';
+  font-size: .95rem;
+  color: var(--text-secondary);
+  transition: transform .15s ease;
+}
+.collapsible-panel[open] > summary.collapsible-summary .collapsible-summary-right::after {
+  transform: rotate(90deg);
+}
+.collapsible-body {
+  margin-top: 1rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--border-color);
+}
+.collapsible-header-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .75rem;
+  margin-bottom: .5rem;
+}
+.collapsible-header-row p { margin: 0; }
+
+.manual-subsection,
+.sql-examples-box {
+  margin: 1rem 0;
+  padding: .85rem 1rem;
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  background: var(--bg-secondary);
+}
+.manual-subsection > summary,
+.sql-examples-box > summary {
+  list-style: none;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-weight: 600;
+  font-size: .95rem;
+  color: var(--text-primary);
+  user-select: none;
+}
+.manual-subsection > summary::-webkit-details-marker,
+.sql-examples-box > summary::-webkit-details-marker { display: none; }
+.manual-subsection > summary::after,
+.sql-examples-box > summary::after {
+  content: '▸';
+  color: var(--text-secondary);
+  transition: transform .15s ease;
+}
+.manual-subsection[open] > summary::after,
+.sql-examples-box[open] > summary::after { transform: rotate(90deg); }
+.manual-subsection[open] > summary,
+.sql-examples-box[open] > summary { margin-bottom: .85rem; }
+.compact-heading { display: flex; align-items: center; flex-wrap: wrap; gap: .35rem; }
+.compact-heading h1,
+.compact-heading h2 { margin-bottom: 0; }
+.similar-methodology-row { display: flex; align-items: center; flex-wrap: wrap; gap: .25rem; margin: .65rem 0 1.15rem; }
+.similar-methodology-row .similar-methodology { margin: 0; }
+.form-label-row { display: inline-flex; align-items: center; gap: .25rem; }
+.form-label-row label { margin: .5rem 0; }

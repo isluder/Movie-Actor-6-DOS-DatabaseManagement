@@ -1,5 +1,11 @@
-{% extends 'base.html' %}{% import 'macros.html' as m with context %}{% block content %}
-<header class="page-heading"><div><p class="eyebrow">Build the catalog</p><h1>Manual Entry</h1><p class="page-intro">Add a new movie, or type a movie ID or title below to load, edit, or remove an existing movie from the database.</p></div></header>
+{% extends 'base.html' %}{% import 'macros.html' as m with context %}
+{% block content %}
+<header class="page-heading">
+  <div class="compact-heading">
+    <h1>Manual Entry</h1>
+    {{ m.info('Create a new movie or load an existing ID/title to edit or delete. Catalog rebuilds replace manual entries after saving a backup.') }}
+  </div>
+</header>
 {{ m.errors(errors) }}
 <form method="post" class="panel" id="manual-entry-form">
 <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
@@ -20,12 +26,15 @@
   <button type="button" class="btn btn-secondary btn-sm" id="manual-reset-entry">Clear / New movie</button>
 </div>
 
-<h2>Movie details</h2>
+<div class="compact-heading">
+  <h2>Movie details</h2>
+  {{ m.info('Leave unknown numbers blank. Enter an existing movie ID or pick a title from autocomplete to populate fields for editing.') }}
+</div>
 <div class="filter-grid manual-details-grid">
   <div class="form-group">
     <label for="movie_id">Existing movie ID (optional)</label>
     <div class="manual-id-row">
-      <input id="movie_id" name="movie_id" type="text" inputmode="numeric" value="{{ values.get('movie_id','') if values.get('movie_id') is not none else '' }}" placeholder="Blank creates a new movie">
+      <input id="movie_id" name="movie_id" type="text" inputmode="numeric" value="{{ values.get('movie_id','') if values.get('movie_id') is not none else '' }}" placeholder="Blank = new movie">
       <button type="button" class="btn btn-secondary btn-sm" id="manual-load-id">Load</button>
     </div>
   </div>
@@ -34,7 +43,7 @@
     <div class="movie-picker manual-movie-picker">
       <input id="title" name="title" type="text" maxlength="300" autocomplete="off"
              value="{{ values.get('title','') if values.get('title') is not none else '' }}"
-             placeholder="Type title to create new or pick from catalog"
+             placeholder="Title (or pick existing movie)"
              data-manual-movie-autocomplete="manual-movie-suggestions"
              role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="manual-movie-suggestions">
       <div class="autocomplete-options" id="manual-movie-suggestions" role="listbox" aria-label="Matching movie titles" hidden></div>
@@ -45,58 +54,77 @@
   {{ m.input('vote_average','Rating (0–10)',values,'number') }}
   {{ m.input('vote_count','Vote count',values,'number') }}
 </div>
-<p class="hint" id="manual-lookup-status" aria-live="polite">Leave unknown numbers blank. Type an existing movie ID or choose a title from autocomplete to populate all properties for editing.</p>
+<p class="hint" id="manual-lookup-status" aria-live="polite"></p>
 
-<h2>Media &amp; release details (optional)</h2>
-<div class="filter-grid manual-media-grid">
-  {{ m.input('release_date','Release date',values,'date') }}
-  {{ m.input('runtime','Runtime (minutes)',values,'number') }}
-  {{ m.input('imdb_id','IMDb ID',values,'text','tt0114709') }}
-  {{ m.input('trailer_key','YouTube trailer key or URL',values,'text','e.g. dQw4w9WgXcQ') }}
-  {{ m.input('poster_path','Poster path',values,'text','/poster.jpg') }}
-  {{ m.input('backdrop_path','Backdrop path',values,'text','/backdrop.jpg') }}
-  {{ m.input('homepage','Official homepage URL',values,'text','https://example.com') }}
-  {{ m.input('tagline','Tagline',values,'text','Short promotional tagline') }}
-</div>
-<div class="form-group manual-overview-group">
-  <label for="overview">Plot overview</label>
-  <textarea id="overview" name="overview" rows="3" maxlength="5000" placeholder="Synopsis or plot description">{{ values.get('overview','') if values.get('overview') is not none else '' }}</textarea>
-</div>
+{% set has_media_values = values.get('release_date') or values.get('runtime') or values.get('imdb_id') or values.get('trailer_key') or values.get('poster_path') or values.get('backdrop_path') or values.get('homepage') or values.get('tagline') or values.get('overview') %}
+<details class="manual-subsection" {% if has_media_values %}open{% endif %}>
+  <summary>Media &amp; release details (optional)</summary>
+  <div class="filter-grid manual-media-grid">
+    {{ m.input('release_date','Release date',values,'date') }}
+    {{ m.input('runtime','Runtime (minutes)',values,'number') }}
+    {{ m.input('imdb_id','IMDb ID',values,'text','tt0114709') }}
+    {{ m.input('trailer_key','YouTube trailer key or URL',values,'text','e.g. dQw4w9WgXcQ') }}
+    {{ m.input('poster_path','Poster path',values,'text','/poster.jpg') }}
+    {{ m.input('backdrop_path','Backdrop path',values,'text','/backdrop.jpg') }}
+    {{ m.input('homepage','Official homepage URL',values,'text','https://example.com') }}
+    {{ m.input('tagline','Tagline',values,'text','Short promotional tagline') }}
+  </div>
+  <div class="form-group manual-overview-group">
+    <label for="overview">Plot overview</label>
+    <textarea id="overview" name="overview" rows="3" maxlength="5000" placeholder="Synopsis or plot description">{{ values.get('overview','') if values.get('overview') is not none else '' }}</textarea>
+  </div>
+</details>
 
-<h2>Genres</h2><div class="genre-choices">{% for genre in genres %}<label><input type="checkbox" name="genre_ids" value="{{ genre.id }}" {% if genre.id|string in values.getlist('genre_ids') %}checked{% endif %}> {{ genre.name }}</label>{% endfor %}</div>
-<h2>Cast (optional)</h2><p class="hint">For each row, enter an existing actor ID or a new actor name, then a character. Different actors can share a name.</p>
+<details class="manual-subsection" {% if values.getlist('genre_ids') %}open{% endif %}>
+  <summary>Genres</summary>
+  <div class="genre-choices">{% for genre in genres %}<label><input type="checkbox" name="genre_ids" value="{{ genre.id }}" {% if genre.id|string in values.getlist('genre_ids') %}checked{% endif %}> {{ genre.name }}</label>{% endfor %}</div>
+</details>
+
+<div class="compact-heading">
+  <h2>Cast (optional)</h2>
+  {{ m.info('Enter an existing actor ID or a new actor name, plus a character role. Different actors can share a name.') }}
+</div>
 <div id="manual-cast-rows">{% for actor_id,actor_name,role,person_label in cast_rows %}<div class="manual-cast-row"><label>Existing actor ID<input name="actor_id" value="{{ actor_id }}" inputmode="numeric"></label><label>New actor name{% if person_label %} <small class="manual-person-name" data-person-name>Loaded: {{ person_label }}</small>{% else %}<small class="manual-person-name" data-person-name hidden></small>{% endif %}<input name="actor_name" value="{{ actor_name }}" maxlength="300"></label><label>Character<input name="role" value="{{ role }}" maxlength="1000"></label><button type="button" class="btn btn-secondary btn-sm" data-remove-cast aria-label="Remove cast row">Remove</button></div>{% endfor %}</div>
 <template id="manual-cast-template"><div class="manual-cast-row"><label>Existing actor ID<input name="actor_id" inputmode="numeric"></label><label>New actor name <small class="manual-person-name" data-person-name hidden></small><input name="actor_name" maxlength="300"></label><label>Character<input name="role" maxlength="1000"></label><button type="button" class="btn btn-secondary btn-sm" data-remove-cast aria-label="Remove cast row">Remove</button></div></template>
 <button type="button" class="btn btn-secondary btn-sm" id="add-cast-row">Add cast row</button>
-<h2>Directors (optional)</h2><p class="hint">For each row, enter an existing person ID or a new director name.</p>
+
+<div class="compact-heading">
+  <h2>Directors (optional)</h2>
+  {{ m.info('Enter an existing person ID or a new director name.') }}
+</div>
 <div id="manual-director-rows">{% for director_id,director_name,person_label in director_rows %}<div class="manual-cast-row manual-director-row"><label>Existing director ID<input name="director_id" value="{{ director_id }}" inputmode="numeric"></label><label>New director name{% if person_label %} <small class="manual-person-name" data-person-name>Loaded: {{ person_label }}</small>{% else %}<small class="manual-person-name" data-person-name hidden></small>{% endif %}<input name="director_name" value="{{ director_name }}" maxlength="300"></label><button type="button" class="btn btn-secondary btn-sm" data-remove-director aria-label="Remove director row">Remove</button></div>{% endfor %}</div>
 <template id="manual-director-template"><div class="manual-cast-row manual-director-row"><label>Existing director ID<input name="director_id" inputmode="numeric"></label><label>New director name <small class="manual-person-name" data-person-name hidden></small><input name="director_name" maxlength="300"></label><button type="button" class="btn btn-secondary btn-sm" data-remove-director aria-label="Remove director row">Remove</button></div></template>
 <button type="button" class="btn btn-secondary btn-sm" id="add-director-row">Add director row</button>
-<div class="form-actions"><button type="submit" class="btn btn-primary" id="manual-save-btn">{{ 'Save changes' if entry_mode == 'edit' else 'Save entry' }}</button></div><p class="hint">Catalog rebuilds replace manual entries too. A backup is created before each rebuild.</p>
+<div class="form-actions"><button type="submit" class="btn btn-primary" id="manual-save-btn">{{ 'Save changes' if entry_mode == 'edit' else 'Save entry' }}</button></div>
 </form>
 
-<section class="panel manual-delete-panel" id="manual-delete-panel">
-  <h2>Delete entry</h2>
-  <p class="hint">Permanently remove the selected movie and all of its records (values, media, genres, cast, and directors) from the database.</p>
-  <form method="post" id="manual-delete-form">
-    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <input type="hidden" name="action" value="delete">
-    <input type="hidden" name="movie_id" id="delete_movie_id" value="{{ values.get('movie_id','') if values.get('movie_id') is not none else '' }}">
-    <div class="manual-delete-bar">
-      <button type="button" class="btn btn-danger" id="manual-delete-trigger" {% if not (values.get('movie_id') or '')|trim %}disabled{% endif %}>Delete entry</button>
-      <span class="hint" id="manual-delete-hint">{{ 'Ready to remove Movie #' ~ values.get('movie_id') if (values.get('movie_id') or '')|trim else 'Load or enter an existing movie ID above to enable deletion.' }}</span>
-    </div>
-    <div id="manual-delete-confirm-box" class="manual-delete-confirm" {% if not delete_open %}hidden{% endif %}>
-      <p>To permanently remove <strong id="manual-delete-target-label">{% if loaded_movie %}{{ loaded_movie.title }} (Movie #{{ loaded_movie.id }}){% elif (values.get('movie_id') or '')|trim %}Movie #{{ values.get('movie_id') }}{% else %}this movie{% endif %}</strong>, type <code>Yes, I want to remove.</code> below.</p>
-      <div class="form-group">
-        <label for="confirm_delete">Confirmation phrase</label>
-        <input id="confirm_delete" name="confirm_delete" type="text" value="{{ confirm_delete_value }}" autocomplete="off" placeholder="Yes, I want to remove.">
+<details class="panel manual-delete-panel collapsible-panel" id="manual-delete-panel" {% if delete_open %}open{% endif %}>
+  <summary class="collapsible-summary">
+    <span class="collapsible-summary-title">Delete entry</span>
+    <span class="collapsible-summary-right"></span>
+  </summary>
+  <div class="collapsible-body">
+    <form method="post" id="manual-delete-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="action" value="delete">
+      <input type="hidden" name="movie_id" id="delete_movie_id" value="{{ values.get('movie_id','') if values.get('movie_id') is not none else '' }}">
+      <div class="manual-delete-bar">
+        <button type="button" class="btn btn-danger" id="manual-delete-trigger" {% if not (values.get('movie_id') or '')|trim %}disabled{% endif %}>Delete entry</button>
+        <span class="hint" id="manual-delete-hint">{{ 'Ready to remove Movie #' ~ values.get('movie_id') if (values.get('movie_id') or '')|trim else 'Enter or load a movie ID above first.' }}</span>
+        {{ m.info('Permanently removes the selected movie and all of its values, media, genres, cast, and directors from the database.') }}
       </div>
-      <div class="form-actions">
-        <button type="submit" class="btn btn-danger" id="manual-delete-confirm">Confirm removal</button>
-        <button type="button" class="btn btn-secondary" id="manual-delete-cancel">Cancel</button>
+      <div id="manual-delete-confirm-box" class="manual-delete-confirm" {% if not delete_open %}hidden{% endif %}>
+        <p>Type <code>Yes, I want to remove.</code> to delete <strong id="manual-delete-target-label">{% if loaded_movie %}{{ loaded_movie.title }} (Movie #{{ loaded_movie.id }}){% elif (values.get('movie_id') or '')|trim %}Movie #{{ values.get('movie_id') }}{% else %}this movie{% endif %}</strong>.</p>
+        <div class="form-group">
+          <label for="confirm_delete">Confirmation phrase</label>
+          <input id="confirm_delete" name="confirm_delete" type="text" value="{{ confirm_delete_value }}" autocomplete="off" placeholder="Yes, I want to remove.">
+        </div>
+        <div class="form-actions">
+          <button type="submit" class="btn btn-danger" id="manual-delete-confirm">Confirm removal</button>
+          <button type="button" class="btn btn-secondary" id="manual-delete-cancel">Cancel</button>
+        </div>
       </div>
-    </div>
-  </form>
-</section>
+    </form>
+  </div>
+</details>
 {% endblock %}

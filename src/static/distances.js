@@ -50,7 +50,7 @@
       const heading=document.createElement('h3');heading.textContent=`Longest shortest connection: ${data.maximum} degrees · ${route[route.length-1].label}`;
       const explanation=document.createElement('p');
       explanation.className='hint';
-      explanation.textContent=`${number.format(data.farthest_count)} actors are tied at this distance. Showing one deterministic shortest route; this is not the longest possible walk through the network.`;
+      explanation.textContent=`${number.format(data.farthest_count)} tied · one shortest route shown.`;
       const list=document.createElement('ol');list.className='text-path';
       for (const item of route) {
         const li=document.createElement('li');
@@ -65,7 +65,7 @@
     controller?.abort();const epoch=++sequence;chart.replaceChildren();farthest?.replaceChildren();updateCards(emptyDashboard);
     document.getElementById('distance-source').textContent=sources[source.value] || source.value;
     if (!start.value) {status.textContent='Select a From actor to see their reach across the catalog.';return;}
-    controller=new AbortController();status.textContent='Calculating shortest distances across the selected cast network…';
+    controller=new AbortController();status.textContent='Calculating distances…';
     try {
       const params = {start:start.value,source:source.value};
       if (network?.value) params.network = network.value;
