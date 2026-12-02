@@ -12,7 +12,7 @@
 
 {% macro dashboard(data) %}
 <section class="dashboard dashboard-{{ data.page }}" aria-label="Dashboard statistics">
-<div class="dashboard-heading"><p class="eyebrow">At a glance {{ info('Click any card to customize. Choices stay in this browser.','Dashboard help') }}</p><button type="button" class="text-button" id="dashboard-reset">Reset cards</button></div>
+<div class="dashboard-heading"><div class="compact-heading"><p class="eyebrow">At a glance</p>{{ info('Click any card to customize. Choices stay in this browser.','Dashboard help') }}</div><button type="button" class="text-button" id="dashboard-reset">Reset cards</button></div>
 <div class="stats-grid dashboard-grid">
 {% for key in data.defaults %}{% set metric=data.metrics|selectattr('id','equalto',key)|first %}
 <button type="button" class="stat-card stat-card-editable tone-{{ metric.tone }}" data-stat-slot="{{ loop.index0 }}" aria-haspopup="dialog" aria-controls="stat-dialog" aria-label="Customize {{ metric.label }} statistic">

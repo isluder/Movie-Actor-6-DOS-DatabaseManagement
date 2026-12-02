@@ -1203,7 +1203,9 @@ body{
 .sql-examples-box[open] > summary { margin-bottom: .85rem; }
 .compact-heading { display: flex; align-items: center; flex-wrap: wrap; gap: .35rem; }
 .compact-heading h1,
-.compact-heading h2 { margin-bottom: 0; }
+.compact-heading h2,
+.dashboard-heading .eyebrow { margin-bottom: 0; }
+.compact-heading .info-tip { margin-left: 0; }
 .similar-methodology-row { display: flex; align-items: center; flex-wrap: wrap; gap: .25rem; margin: .65rem 0 1.15rem; }
 .similar-methodology-row .similar-methodology { margin: 0; }
 .form-label-row { display: inline-flex; align-items: center; gap: .25rem; }
